@@ -13,10 +13,21 @@ Les applis s'appellent **Rsolve + un mot français simple** : Rsolve Pilotes, Rs
 
 ## Logo
 
-- Fichier source : `brand/rsolve-logo-1024.png`
-- Un carré arrondi bleu Nuit avec un R blanc, et une pastille turquoise avec une coche en bas à droite (le problème est réglé).
-- Taille minimale : 16 px (icône), garder un espace vide autour égal à 1/4 de la largeur.
-- Ne pas déformer, ne pas changer les couleurs, ne pas ajouter d'ombre.
+Un **R en deux pièces** : le corps (fût et panse) en bleu Nuit, la jambe en Turquoise, posée avec un petit écart.
+L'idée : la pièce qu'on remet en place, le problème réglé. Lettre géométrique, angles francs, aucun effet.
+
+| Fichier | Usage |
+|---|---|
+| `rsolve-logo.png` | Logo complet « Rsolve » (le R + « solve » en Inter SemiBold), sur fond clair |
+| `rsolve-logo-fond-sombre.png` | Même logo avec le corps du R et le texte en Brume, pour les fonds sombres et les applis |
+| `rsolve-marque.png` | Le R seul, quand la place manque (favicon, tampon, coin de document) |
+| `rsolve-icone.png` | Icône d'appli : R Brume et jambe Turquoise sur carré Nuit |
+
+- Dans le logo complet, le R **est** la première lettre : on lit « Rsolve », jamais « R rsolve ».
+- Taille minimale : 16 px pour l'icône, 80 px de large pour le logo complet.
+- Zone de protection autour : la largeur du fût du R.
+- Ne pas déformer, ne pas recolorer la jambe autrement qu'en Turquoise, pas d'ombre, pas de contour, pas de dégradé.
+- Les applis s'affichent « logo Rsolve | Nom de l'appli » (ex. Rsolve | Pilotes).
 
 ## Couleurs
 

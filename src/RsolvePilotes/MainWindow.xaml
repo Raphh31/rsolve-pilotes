@@ -105,11 +105,10 @@
                 BorderThickness="0,0,0,1" Padding="20,12">
             <DockPanel LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Image Source="Assets/logo.png" Width="34" Height="34" RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="Rsolve" FontSize="18" FontWeight="SemiBold"/>
-                        <TextBlock Text="Pilotes" Style="{StaticResource Muted}" Margin="0,-2,0,0"/>
-                    </StackPanel>
+                    <Image Source="Assets/logo.png" Height="26" RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center"
+                           ToolTip="Rsolve"/>
+                    <Border Width="1" Height="22" Background="{StaticResource BorderBrush}" Margin="14,0,12,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="Pilotes" FontSize="16" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
