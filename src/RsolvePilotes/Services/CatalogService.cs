@@ -80,30 +80,69 @@ namespace RsolvePilotes.Services
             return results;
         }
 
-        public static string HardwareKey(string hwid)
-        {
-            if (string.IsNullOrEmpty(hwid)) return null;
-            var m = Regex.Match(hwid, @"(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|VID_[0-9A-F]{4}&PID_[0-9A-F]{4})", RegexOptions.IgnoreCase);
-            return m.Success ? m.Value.ToUpperInvariant() : null;
-        }
+        public static string HardwareKey(string hwid) => Hw.Key(hwid);
 
-        static DriverUpdateItem CheckOne(string key, InstalledDriver dev)
+        /// <summary>Pilotes du catalogue compatibles avec ce Windows, du plus récent au plus ancien.</summary>
+        static List<CatalogRow> FetchRows(string key)
         {
             var html = Http.Get(SearchUrl + Uri.EscapeDataString(key), 30000);
             var parsed = ParseRows(html);
             if (parsed.Count == 0 && html.IndexOf("goToDetails", StringComparison.OrdinalIgnoreCase) >= 0)
                 throw new Exception("format de page du catalogue inattendu");
-            var rows = parsed
+            return parsed
                 .Where(r => r.Classification.StartsWith("Drivers", StringComparison.OrdinalIgnoreCase))
                 .Where(r => IsCompatible(r))
+                .OrderByDescending(r => r.Updated ?? DateTime.MinValue)
+                .ThenByDescending(r => Versions.Parse(r.Version) ?? new Version(0, 0))
                 .ToList();
+        }
+
+        /// <summary>Toutes les versions disponibles pour un périphérique (une ligne par version).</summary>
+        public static List<CatalogVersion> ListVersions(string hardwareId)
+        {
+            var key = Hw.Key(hardwareId);
+            if (key == null) return new List<CatalogVersion>();
+            return FetchRows(key)
+                .GroupBy(r => r.Version)
+                .Select(g => g.First())
+                .Select(r => new CatalogVersion { Id = r.Id, Title = r.Title, Version = r.Version, Date = r.Updated, SizeBytes = r.Size })
+                .ToList();
+        }
+
+        /// <summary>Cherche un pilote pour un périphérique qui n'en a pas.</summary>
+        public static DriverUpdateItem FindForMissing(MissingDevice dev)
+        {
+            foreach (var key in dev.HardwareIds.Select(Hw.Key).Where(k => k != null).Distinct())
+            {
+                var rows = FetchRows(key);
+                if (rows.Count == 0) continue;
+                var best = rows[0];
+                return new DriverUpdateItem
+                {
+                    CatalogId = best.Id,
+                    Title = best.Title,
+                    Model = dev.Name,
+                    DriverClass = dev.ClassName,
+                    Provider = ProviderFromTitle(best.Title, ""),
+                    HardwareId = dev.HardwareIds.FirstOrDefault(h => Hw.Key(h) == key) ?? key,
+                    NewVersion = best.Version,
+                    Date = best.Updated,
+                    SizeBytes = best.Size,
+                    IsMissingDriver = true,
+                    IsSelected = true,
+                    Status = dev.ErrorText,
+                };
+            }
+            return null;
+        }
+
+        static DriverUpdateItem CheckOne(string key, InstalledDriver dev)
+        {
+            var rows = FetchRows(key);
             if (rows.Count == 0) return null;
 
             // La plus récente d'abord (date de publication), puis le numéro de version
-            var best = rows
-                .OrderByDescending(r => r.Updated ?? DateTime.MinValue)
-                .ThenByDescending(r => Versions.Parse(r.Version) ?? new Version(0, 0))
-                .First();
+            var best = rows[0];
 
             var vNew = Versions.Parse(best.Version);
             var vOld = Versions.Parse(dev.Version);
@@ -241,58 +280,105 @@ namespace RsolvePilotes.Services
 
         // ---------- Téléchargement et installation ----------
 
+        /// <summary>Télécharge le .cab du catalogue et l'extrait. Retourne le dossier des .inf.</summary>
+        static string DownloadAndExtract(string catalogId, string work, Action<string> onStatus)
+        {
+            onStatus("Recherche du fichier…");
+            var url = GetDownloadUrl(catalogId);
+            if (string.IsNullOrEmpty(url)) throw new Exception("lien de téléchargement introuvable dans le catalogue");
+
+            if (Directory.Exists(work)) Directory.Delete(work, true);
+            var extract = Path.Combine(work, "pilote");
+            Directory.CreateDirectory(extract);
+            var cab = Path.Combine(work, "pilote.cab");
+
+            onStatus("Téléchargement…");
+            using (var wc = new WebClient())
+            {
+                wc.Headers[HttpRequestHeader.UserAgent] = "RsolvePilotes/1.0";
+                wc.DownloadFile(url, cab);
+            }
+
+            onStatus("Extraction…");
+            var ex = Proc.Run(OsInfo.SystemTool("expand.exe"), "\"" + cab + "\" -F:* \"" + extract + "\"", 300000);
+            if (Directory.GetFiles(extract, "*.inf", SearchOption.AllDirectories).Length == 0)
+                throw new Exception("archive vide ou illisible (code " + ex.ExitCode + ")");
+            return extract;
+        }
+
+        static InstallOutcome AddDriver(string folder, bool install)
+        {
+            var pnputil = OsInfo.SystemTool("pnputil.exe");
+            if (OsInfo.HasModernPnputil)
+            {
+                var r = Proc.Run(pnputil, "/add-driver \"" + Path.Combine(folder, "*.inf") + "\" /subdirs" + (install ? " /install" : ""), 900000);
+                switch (r.ExitCode)
+                {
+                    case 0: return new InstallOutcome { Success = true, Message = "Installé" };
+                    case 3010: return new InstallOutcome { Success = true, RebootRequired = true, Message = "Installé (redémarrage requis)" };
+                    case 259: return new InstallOutcome { Message = "Pilote ajouté mais Windows a gardé l'actuel (pas meilleur pour ce matériel)" };
+                    default: return new InstallOutcome { Message = "Échec de l'installation (pnputil code " + r.ExitCode + ")" };
+                }
+            }
+
+            int ok = 0;
+            foreach (var inf in Directory.GetFiles(folder, "*.inf", SearchOption.AllDirectories))
+                if (Proc.Run(pnputil, "-i -a \"" + inf + "\"", 600000).ExitCode == 0) ok++;
+            return ok > 0
+                ? new InstallOutcome { Success = true, Message = "Installé" }
+                : new InstallOutcome { Message = "Échec de l'installation" };
+        }
+
         public static InstallOutcome Install(DriverUpdateItem item, Action<string> onStatus)
         {
             var work = Path.Combine(Path.GetTempPath(), "RsolvePilotes", item.CatalogId);
             try
             {
-                onStatus("Recherche du fichier…");
-                var url = GetDownloadUrl(item.CatalogId);
-                if (string.IsNullOrEmpty(url)) return new InstallOutcome { Message = "Lien de téléchargement introuvable dans le catalogue" };
-
-                if (Directory.Exists(work)) Directory.Delete(work, true);
-                var extract = Path.Combine(work, "pilote");
-                Directory.CreateDirectory(extract);
-                var cab = Path.Combine(work, "pilote.cab");
-
-                onStatus("Téléchargement…");
-                using (var wc = new WebClient())
-                {
-                    wc.Headers[HttpRequestHeader.UserAgent] = "RsolvePilotes/1.0";
-                    wc.DownloadFile(url, cab);
-                }
-
-                onStatus("Extraction…");
-                var ex = Proc.Run(OsInfo.SystemTool("expand.exe"), "\"" + cab + "\" -F:* \"" + extract + "\"", 300000);
-                var infs = Directory.GetFiles(extract, "*.inf", SearchOption.AllDirectories);
-                if (infs.Length == 0)
-                    return new InstallOutcome { Message = "Archive vide ou illisible (code " + ex.ExitCode + ")" };
-
+                var folder = DownloadAndExtract(item.CatalogId, work, onStatus);
                 onStatus("Installation…");
-                var pnputil = OsInfo.SystemTool("pnputil.exe");
-                if (OsInfo.HasModernPnputil)
+                return AddDriver(folder, true);
+            }
+            catch (Exception e)
+            {
+                return new InstallOutcome { Message = "Erreur : " + e.Message };
+            }
+            finally
+            {
+                try { if (Directory.Exists(work)) Directory.Delete(work, true); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// Installe une version précise (souvent plus ancienne). Windows choisit toujours le pilote le plus
+        /// récent du magasin : on retire donc le paquet actuel (sauvegardé avant) puis on installe celui demandé.
+        /// </summary>
+        public static InstallOutcome InstallSpecificVersion(InstalledDriver current, CatalogVersion target, Action<string> onStatus)
+        {
+            if (!OsInfo.HasModernPnputil)
+                return new InstallOutcome { Message = "Retour à une version précise disponible à partir de Windows 10" };
+
+            var work = Path.Combine(Path.GetTempPath(), "RsolvePilotes", target.Id);
+            try
+            {
+                var folder = DownloadAndExtract(target.Id, work, onStatus);
+
+                if (current.IsOemPackage)
                 {
-                    var r = Proc.Run(pnputil, "/add-driver \"" + Path.Combine(extract, "*.inf") + "\" /subdirs /install", 900000);
-                    switch (r.ExitCode)
-                    {
-                        case 0: return new InstallOutcome { Success = true, Message = "Installé" };
-                        case 3010: return new InstallOutcome { Success = true, RebootRequired = true, Message = "Installé (redémarrage requis)" };
-                        case 259:
-                            return new InstallOutcome
-                            {
-                                Message = "Pilote ajouté mais Windows a gardé l'actuel (pas meilleur pour ce matériel)"
-                            };
-                        default:
-                            return new InstallOutcome { Message = "Échec de l'installation (pnputil code " + r.ExitCode + ")" };
-                    }
+                    onStatus("Sauvegarde du pilote actuel…");
+                    var bk = BackupService.ExportInfs(new[] { current.InfName }, "avant-retour");
+                    if (!bk.Ok) return new InstallOutcome { Message = "Sauvegarde du pilote actuel impossible, retour annulé" };
+
+                    onStatus("Retrait du pilote actuel…");
+                    var del = Proc.Run(OsInfo.SystemTool("pnputil.exe"), "/delete-driver " + current.InfName + " /uninstall /force", 600000);
+                    if (del.ExitCode != 0 && del.ExitCode != 3010)
+                        return new InstallOutcome { Message = "Impossible de retirer le pilote actuel (code " + del.ExitCode + ")" };
                 }
 
-                int ok = 0;
-                foreach (var inf in infs)
-                    if (Proc.Run(pnputil, "-i -a \"" + inf + "\"", 600000).ExitCode == 0) ok++;
-                return ok > 0
-                    ? new InstallOutcome { Success = true, Message = "Installé" }
-                    : new InstallOutcome { Message = "Échec de l'installation" };
+                onStatus("Installation de la version " + target.Version + "…");
+                var r = AddDriver(folder, true);
+                Proc.Run(OsInfo.SystemTool("pnputil.exe"), "/scan-devices", 120000);
+                if (r.Success) r.Message = "Version " + target.Version + " installée" + (r.RebootRequired ? " (redémarrage requis)" : "");
+                return r;
             }
             catch (Exception e)
             {

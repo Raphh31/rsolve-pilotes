@@ -34,6 +34,10 @@ namespace RsolvePilotes.Models
 
         public bool IsOemPackage => InfName.StartsWith("oem", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>Le bouton « Versions » n'a de sens que pour un vrai pilote de fabricant identifiable.</summary>
+        public bool CanListVersions => !IsInbox && Hw.Key(HardwareId) != null
+                                       && !RawClass.Equals("DISPLAY", StringComparison.OrdinalIgnoreCase);
+
         public BadgeKind Badge
         {
             get
@@ -92,6 +96,12 @@ namespace RsolvePilotes.Models
         /// <summary>Numérotation différente de celle installée : plus récent seulement d'après la date.</summary>
         public bool IsSchemeMismatch { get; set; }
 
+        /// <summary>Périphérique qui n'avait aucun pilote.</summary>
+        public bool IsMissingDriver { get; set; }
+
+        /// <summary>Clé utilisée pour ignorer ce matériel.</summary>
+        public string IgnoreKey => Hw.Key(HardwareId) ?? Title;
+
         /// <summary>Objet COM Windows Update (IUpdate).</summary>
         public object WuUpdate { get; set; }
 
@@ -127,6 +137,7 @@ namespace RsolvePilotes.Models
             get
             {
                 var to = string.IsNullOrEmpty(NewVersion) ? "nouvelle version" : NewVersion;
+                if (IsMissingDriver) return "Aucun pilote  →  " + to;
                 return string.IsNullOrEmpty(InstalledVersion) ? to : InstalledVersion + "  →  " + to;
             }
         }
@@ -184,6 +195,59 @@ namespace RsolvePilotes.Models
                        + (IsWhql ? "  (WHQL)" : "");
             }
         }
+    }
+
+    /// <summary>Périphérique présent mais sans pilote ou en erreur.</summary>
+    public class MissingDevice
+    {
+        public string Name = "";
+        public string DeviceId = "";
+        public string ClassName = "";
+        public string[] HardwareIds = new string[0];
+        public int ErrorCode;
+
+        public string ErrorText
+        {
+            get
+            {
+                switch (ErrorCode)
+                {
+                    case 28: return "Aucun pilote installé pour ce périphérique";
+                    case 1: return "Périphérique mal configuré (pilote manquant)";
+                    case 10: return "Le périphérique ne démarre pas (pilote à remplacer)";
+                    case 18: return "Pilote à réinstaller";
+                    case 31: return "Windows ne peut pas charger le pilote";
+                    case 39: return "Pilote corrompu ou absent";
+                    default: return "Périphérique en erreur (code " + ErrorCode + ")";
+                }
+            }
+        }
+    }
+
+    /// <summary>Une version d'un pilote dans le Catalogue Microsoft.</summary>
+    public class CatalogVersion
+    {
+        public string Id = "";
+        public string Title = "";
+        public string Version = "";
+        public DateTime? Date;
+        public long SizeBytes;
+    }
+
+    public class HistoryEntry
+    {
+        public DateTime Date { get; set; }
+        public string Computer { get; set; } = "";
+        public string Device { get; set; } = "";
+        public string OldVersion { get; set; } = "";
+        public string NewVersion { get; set; } = "";
+        public string Source { get; set; } = "";
+        public string Result { get; set; } = "";
+        public bool Success { get; set; }
+
+        public string DateText => Date.ToString("dd/MM/yyyy HH:mm");
+        public string VersionLine => (string.IsNullOrEmpty(OldVersion) ? "aucun pilote" : OldVersion) + "  →  " + NewVersion;
+        public string SubLine => Computer + " · " + Source;
     }
 
     public class BackupEntry

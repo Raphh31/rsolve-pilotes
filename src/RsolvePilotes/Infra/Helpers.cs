@@ -129,6 +129,17 @@ namespace RsolvePilotes.Infra
         }
     }
 
+    public static class Hw
+    {
+        /// <summary>Identifiant matériel court : VEN_xxxx&amp;DEV_xxxx (PCI, audio) ou VID_xxxx&amp;PID_xxxx (USB).</summary>
+        public static string Key(string hwid)
+        {
+            if (string.IsNullOrEmpty(hwid)) return null;
+            var m = Regex.Match(hwid, @"(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|VID_[0-9A-F]{4}&PID_[0-9A-F]{4})", RegexOptions.IgnoreCase);
+            return m.Success ? m.Value.ToUpperInvariant() : null;
+        }
+    }
+
     public static class Format
     {
         public static string Size(long bytes)

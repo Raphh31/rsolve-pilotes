@@ -113,6 +113,9 @@
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="{Binding UpdateLabel}" Style="{StaticResource PrimaryButton}" Padding="12,6" FontSize="12.5"
+                            Margin="0,0,18,0" Click="ApplyUpdate_Click"
+                            Visibility="{Binding UpdateAvailable, Converter={StaticResource BoolToVis}}"/>
                     <TextBlock Text="Mode" Style="{StaticResource Muted}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <Border Background="{StaticResource BgBrush}" CornerRadius="8" Padding="3" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
                         <StackPanel Orientation="Horizontal">
@@ -146,6 +149,7 @@
                     <StackPanel>
                         <RadioButton x:Name="NavDrivers" Content="Pilotes" GroupName="Nav" Style="{StaticResource NavButton}" IsChecked="True" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavBackups" Content="Sauvegardes" GroupName="Nav" Style="{StaticResource NavButton}" Checked="Nav_Checked"/>
+                        <RadioButton x:Name="NavHistory" Content="Historique" GroupName="Nav" Style="{StaticResource NavButton}" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavInfo" Content="Infos PC" GroupName="Nav" Style="{StaticResource NavButton}" Checked="Nav_Checked"/>
                     </StackPanel>
                 </DockPanel>
@@ -193,6 +197,9 @@
                         <!-- Windows Update -->
                         <DockPanel Margin="0,10,0,4">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="{Binding IgnoredLabel}" Style="{StaticResource LinkButton}" Click="ClearIgnored_Click"
+                                        VerticalAlignment="Center" Margin="0,0,16,0" Foreground="{StaticResource MutedBrush}"
+                                        Visibility="{Binding HasIgnored, Converter={StaticResource BoolToVis}}"/>
                                 <Button Content="{Binding SelectAllLabel}" Style="{StaticResource LinkButton}" Click="SelectAll_Click"
                                         VerticalAlignment="Center" Margin="0,0,16,0" IsEnabled="{Binding IsNotBusy}"/>
                                 <Button Content="Installer la sélection" Style="{StaticResource PrimaryButton}" Click="Install_Click"
@@ -234,6 +241,12 @@
                                                     <TextBlock Text="{Binding BadgeLabel}" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" FontSize="11.5"/>
                                                 </Border>
                                                 <TextBlock Text="{Binding Status}" Style="{StaticResource UpdateStatusText}" Margin="0,6,0,0"/>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                                                    <Button Content="Ignorer cette version" Style="{StaticResource LinkButton}" Foreground="{StaticResource MutedBrush}"
+                                                            FontSize="12" Click="IgnoreVersion_Click" ToolTip="Ne plus proposer cette version précise"/>
+                                                    <Button Content="Ignorer ce matériel" Style="{StaticResource LinkButton}" Foreground="{StaticResource MutedBrush}"
+                                                            FontSize="12" Margin="12,0,0,0" Click="IgnoreDevice_Click" ToolTip="Ne plus rien proposer pour ce périphérique"/>
+                                                </StackPanel>
                                             </StackPanel>
                                         </Grid>
                                     </Border>
@@ -307,6 +320,7 @@
                                         <ColumnDefinition Width="170"/>
                                         <ColumnDefinition Width="120"/>
                                         <ColumnDefinition Width="90"/>
+                                        <ColumnDefinition Width="70"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Text="Périphérique" Style="{StaticResource Muted}"/>
                                     <TextBlock Grid.Column="1" Text="Version" Style="{StaticResource Muted}"/>
@@ -323,6 +337,7 @@
                                                         <ColumnDefinition Width="170"/>
                                                         <ColumnDefinition Width="120"/>
                                                         <ColumnDefinition Width="90"/>
+                                                        <ColumnDefinition Width="70"/>
                                                     </Grid.ColumnDefinitions>
                                                     <StackPanel Margin="0,0,12,0">
                                                         <TextBlock Text="{Binding DeviceName}" TextTrimming="CharacterEllipsis" ToolTip="{Binding DeviceName}"/>
@@ -336,6 +351,10 @@
                                                     <Border Grid.Column="3" Style="{StaticResource BadgePill}" HorizontalAlignment="Left" ToolTip="{Binding Signer}">
                                                         <TextBlock Text="{Binding BadgeText}" Style="{StaticResource BadgePillText}"/>
                                                     </Border>
+                                                    <Button Grid.Column="4" Content="Versions" Style="{StaticResource LinkButton}" FontSize="12.5"
+                                                            VerticalAlignment="Center" HorizontalAlignment="Right" Click="Versions_Click"
+                                                            ToolTip="Installer une autre version de ce pilote (plus ancienne ou plus récente)"
+                                                            Visibility="{Binding CanListVersions, Converter={StaticResource BoolToVis}}"/>
                                                 </Grid>
                                             </Border>
                                         </DataTemplate>
@@ -392,6 +411,45 @@
                                             </TextBlock>
                                         </StackPanel>
                                     </DockPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- ===== Page Historique ===== -->
+            <ScrollViewer x:Name="PageHistory" Grid.Column="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="20,16,14,20">
+                <StackPanel Margin="0,0,6,0">
+                    <DockPanel Margin="0,0,0,10">
+                        <Button DockPanel.Dock="Right" Content="Ouvrir le fichier" Style="{StaticResource SecondaryButton}" Click="OpenHistoryFile_Click"/>
+                        <StackPanel>
+                            <TextBlock Text="Historique des installations" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="Tous les PC passés avec cette copie de l'appli (fichier Config\historique.csv, lisible dans Excel)."
+                                       Style="{StaticResource Muted}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <TextBlock Text="Aucune installation pour l'instant." Style="{StaticResource Muted}" FontSize="13.5"
+                               Visibility="{Binding HistoryEmpty, Converter={StaticResource BoolToVis}}"/>
+                    <ItemsControl ItemsSource="{Binding History}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{StaticResource Card}" Padding="16,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Device}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding VersionLine}" FontSize="12.5" Margin="0,2,0,0"/>
+                                            <TextBlock Style="{StaticResource Muted}" Margin="0,2,0,0">
+                                                <Run Text="{Binding DateText, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding SubLine, Mode=OneWay}"/>
+                                            </TextBlock>
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="1" Text="{Binding Result}" Style="{StaticResource Muted}" MaxWidth="260"
+                                                   TextAlignment="Right" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                    </Grid>
                                 </Border>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>

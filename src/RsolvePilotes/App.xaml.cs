@@ -13,6 +13,18 @@ namespace RsolvePilotes
             Http.Init();
             DispatcherUnhandledException += OnUnhandled;
             base.OnStartup(e);
+
+            if (Cli.IsCliMode(e.Args))
+            {
+                ShutdownMode = ShutdownMode.OnExplicitShutdown;
+                var code = Cli.Run(e.Args);
+                Shutdown(code);
+                return;
+            }
+
+            var window = new RsolvePilotes.MainWindow();
+            MainWindow = window;
+            window.Show();
         }
 
         void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)

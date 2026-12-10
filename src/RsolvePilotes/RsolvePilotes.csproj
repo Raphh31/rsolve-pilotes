@@ -15,8 +15,11 @@
     <Prefer32Bit>false</Prefer32Bit>
     <Version>1.0.0</Version>
     <Product>Rsolve Pilotes</Product>
+    <AssemblyTitle>Rsolve Pilotes</AssemblyTitle>
+    <Description>Rsolve Pilotes, gestionnaire de pilotes Windows</Description>
     <Company>Rsolve</Company>
-    <Copyright>Rsolve</Copyright>
+    <Authors>Rsolve</Authors>
+    <Copyright>© 2026 Rsolve</Copyright>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 
