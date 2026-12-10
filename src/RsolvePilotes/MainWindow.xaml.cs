@@ -1,0 +1,463 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
+using RsolvePilotes.Infra;
+using RsolvePilotes.Models;
+using RsolvePilotes.Services;
+
+namespace RsolvePilotes
+{
+    public partial class MainWindow : Window, INotifyPropertyChanged
+    {
+        readonly WindowsUpdateService _wu = new WindowsUpdateService();
+        readonly Dictionary<string, string> _settings;
+        readonly StringBuilder _log = new StringBuilder();
+
+        SystemInfo _sys;
+        List<InstalledDriver> _installedList = new List<InstalledDriver>();
+        readonly ObservableCollection<InstalledDriver> _installed = new ObservableCollection<InstalledDriver>();
+
+        public ObservableCollection<DriverUpdateItem> Updates { get; } = new ObservableCollection<DriverUpdateItem>();
+        public ObservableCollection<LinkCheckItem> Checks { get; } = new ObservableCollection<LinkCheckItem>();
+        public ObservableCollection<BackupEntry> Backups { get; } = new ObservableCollection<BackupEntry>();
+        public ObservableCollection<InfoSection> InfoSections { get; } = new ObservableCollection<InfoSection>();
+        public ICollectionView InstalledView { get; }
+
+        public MainWindow()
+        {
+            InitializeComponent();
+            _settings = Settings.Load();
+            _isAutoMode = _settings.TryGetValue("mode", out var mode) && mode == "auto";
+            _hideInbox = !_settings.TryGetValue("masquer_windows", out var hide) || hide != "non";
+
+            InstalledView = CollectionViewSource.GetDefaultView(_installed);
+            InstalledView.Filter = FilterInstalled;
+
+            DataContext = this;
+            Loaded += async (s, e) => await LoadInitialAsync();
+        }
+
+        // ================= Propriétés affichées =================
+
+        public event PropertyChangedEventHandler PropertyChanged;
+        void Notify([CallerMemberName] string name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+        bool _isBusy;
+        public bool IsBusy
+        {
+            get => _isBusy;
+            set { _isBusy = value; Notify(); Notify(nameof(IsNotBusy)); Notify(nameof(CanInstall)); }
+        }
+        public bool IsNotBusy => !_isBusy;
+
+        string _statusText = "Prêt";
+        public string StatusText { get => _statusText; set { _statusText = value; Notify(); } }
+
+        string _statusDetail = "Clique sur « Analyser le PC » pour rechercher les pilotes à mettre à jour.";
+        public string StatusDetail { get => _statusDetail; set { _statusDetail = value; Notify(); } }
+
+        bool _isAutoMode;
+        public bool IsAutoMode
+        {
+            get => _isAutoMode;
+            set
+            {
+                if (_isAutoMode == value) return;
+                _isAutoMode = value;
+                _settings["mode"] = value ? "auto" : "manuel";
+                Settings.Save(_settings);
+                Notify(); Notify(nameof(IsManualMode));
+                if (!IsBusy)
+                    StatusDetail = value
+                        ? "Mode Auto : après l'analyse, les pilotes Windows Update compatibles s'installent seuls (point de restauration créé avant)."
+                        : "Mode Manuel : tu choisis les pilotes à installer.";
+            }
+        }
+        public bool IsManualMode
+        {
+            get => !_isAutoMode;
+            set { if (value) IsAutoMode = false; }
+        }
+
+        bool _hideInbox;
+        public bool HideInbox
+        {
+            get => _hideInbox;
+            set
+            {
+                _hideInbox = value;
+                _settings["masquer_windows"] = value ? "oui" : "non";
+                Settings.Save(_settings);
+                Notify();
+                RefreshInstalledView();
+            }
+        }
+
+        bool _rebootRequired;
+        public bool RebootRequired { get => _rebootRequired; set { _rebootRequired = value; Notify(); } }
+
+        bool _analysed;
+        public int UpdatesCount => Updates.Count;
+        public bool UpdatesEmpty => Updates.Count == 0;
+        public string UpdatesEmptyText => _analysed
+            ? "Aucune mise à jour de pilote proposée par Windows Update. Tout est à jour de ce côté."
+            : "Lance une analyse pour voir les mises à jour disponibles.";
+        public bool ChecksEmpty => Checks.Count == 0;
+        public bool AllSelected => Updates.Count > 0 && Updates.Where(u => !u.IsDone && !u.IsOlderThanInstalled).All(u => u.IsSelected);
+        public string SelectAllLabel => AllSelected ? "Tout décocher" : "Tout cocher";
+        public bool CanInstall => !_isBusy && Updates.Any(u => u.IsSelected && !u.IsDone);
+
+        int _installedCount;
+        public int InstalledCount { get => _installedCount; set { _installedCount = value; Notify(); } }
+
+        string _backupStatus = "";
+        public string BackupStatus { get => _backupStatus; set { _backupStatus = value; Notify(); } }
+        public bool BackupsEmpty => Backups.Count == 0;
+
+        public string LogText => _log.ToString();
+
+        public string OsLine => _sys == null ? "" : _sys.OsName;
+        public string AppVersion => "Version " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+
+        void NotifyLists()
+        {
+            Notify(nameof(UpdatesCount)); Notify(nameof(UpdatesEmpty)); Notify(nameof(UpdatesEmptyText));
+            Notify(nameof(ChecksEmpty)); Notify(nameof(AllSelected)); Notify(nameof(SelectAllLabel)); Notify(nameof(CanInstall));
+        }
+
+        void Log(string line)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                _log.AppendLine(DateTime.Now.ToString("HH:mm:ss") + "  " + line);
+                Notify(nameof(LogText));
+                LogBox?.ScrollToEnd();
+            });
+        }
+
+        void SetStatus(string text, string detail = null)
+        {
+            Dispatcher.Invoke(() =>
+            {
+                StatusText = text;
+                if (detail != null) StatusDetail = detail;
+            });
+            Log(text + (string.IsNullOrEmpty(detail) ? "" : " - " + detail));
+        }
+
+        // ================= Chargement =================
+
+        async Task LoadInitialAsync()
+        {
+            try
+            {
+                _sys = await Task.Run(() => SystemInfoService.Get());
+                FillInfo();
+                Log("Système : " + _sys.OsName + " " + _sys.OsVersion + " · " + _sys.Cpu);
+            }
+            catch (Exception ex) { Log("Lecture du matériel impossible : " + ex.Message); }
+            RefreshBackups();
+        }
+
+        void FillInfo()
+        {
+            InfoSections.Clear();
+            foreach (var s in SystemInfoService.ToSections(_sys)) InfoSections.Add(s);
+            Notify(nameof(OsLine));
+        }
+
+        // ================= Analyse =================
+
+        async void Analyse_Click(object sender, RoutedEventArgs e) => await AnalyseAsync();
+
+        async Task AnalyseAsync()
+        {
+            IsBusy = true;
+            RebootRequired = false;
+            Updates.Clear();
+            Checks.Clear();
+            NotifyLists();
+            try
+            {
+                SetStatus("Lecture du matériel…", "");
+                _sys = await Task.Run(() => SystemInfoService.Get());
+                FillInfo();
+
+                SetStatus("Inventaire des pilotes installés…");
+                _installedList = await Task.Run(() => InstalledDriverService.GetAll());
+                _installed.Clear();
+                foreach (var d in _installedList) _installed.Add(d);
+                RefreshInstalledView();
+                Log(_installedList.Count + " pilotes installés trouvés");
+
+                SetStatus("Recherche sur Windows Update…", "Ça peut prendre une à deux minutes, Windows interroge ses serveurs.");
+                try
+                {
+                    var found = await Task.Run(() => _wu.Search(_installedList));
+                    foreach (var u in found.OrderBy(x => x.IsOlderThanInstalled).ThenBy(x => x.DriverClass))
+                    {
+                        u.PropertyChanged += (s, a) => { if (a.PropertyName == nameof(DriverUpdateItem.IsSelected)) NotifyLists(); };
+                        Updates.Add(u);
+                    }
+                    Log(found.Count + " mise(s) à jour proposée(s) par Windows Update");
+                }
+                catch (Exception ex)
+                {
+                    var msg = WindowsUpdateService.Explain(ex);
+                    Log("Windows Update : " + msg);
+                    StatusDetail = msg;
+                }
+                _analysed = true;
+                NotifyLists();
+
+                SetStatus("Vérification carte graphique et carte mère…", "");
+                var checks = await Task.Run(() => HardwareCheckService.CheckAll(_sys, Log));
+                foreach (var c in checks) Checks.Add(c);
+                NotifyLists();
+
+                var todo = Updates.Count(u => !u.IsOlderThanInstalled);
+                var gpuUpdates = Checks.Count(c => c.Status == CheckStatus.Update);
+                if (todo == 0 && gpuUpdates == 0)
+                    SetStatus("Tout est à jour", "Aucun pilote à mettre à jour sur ce PC.");
+                else
+                    SetStatus(todo + gpuUpdates + " mise(s) à jour trouvée(s)",
+                        (todo > 0 ? todo + " via Windows Update" : "") +
+                        (todo > 0 && gpuUpdates > 0 ? " · " : "") +
+                        (gpuUpdates > 0 ? gpuUpdates + " sur le site du fabricant" : ""));
+            }
+            catch (Exception ex)
+            {
+                SetStatus("L'analyse a échoué", ex.Message);
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+
+            if (IsAutoMode && Updates.Any(u => u.IsSelected && !u.IsDone))
+                await InstallSelectedAsync(auto: true);
+        }
+
+        // ================= Installation =================
+
+        async void Install_Click(object sender, RoutedEventArgs e) => await InstallSelectedAsync(auto: false);
+
+        async Task InstallSelectedAsync(bool auto)
+        {
+            var selected = Updates.Where(u => u.IsSelected && !u.IsDone).ToList();
+            if (selected.Count == 0) return;
+
+            if (!auto)
+            {
+                var older = selected.Count(u => u.IsOlderThanInstalled);
+                var msg = "Installer " + selected.Count + " pilote(s) ?\n\nUn point de restauration et une sauvegarde des pilotes actuels seront faits avant.";
+                if (older > 0) msg += "\n\nAttention : " + older + " pilote(s) coché(s) sont plus anciens que ceux déjà installés.";
+                if (MessageBox.Show(this, msg, "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                    return;
+            }
+
+            IsBusy = true;
+            try
+            {
+                SetStatus("Création du point de restauration…", "");
+                var rp = await Task.Run(() => BackupService.CreateRestorePoint("Rsolve Pilotes - avant mise à jour des pilotes"));
+                Log(rp.Message);
+                if (!rp.Ok && !auto)
+                {
+                    var go = MessageBox.Show(this, rp.Message + "\n\nContinuer quand même ?", "Rsolve Pilotes",
+                        MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                    if (go != MessageBoxResult.Yes) { SetStatus("Installation annulée", ""); return; }
+                }
+
+                SetStatus("Sauvegarde des pilotes actuels…");
+                var bk = await Task.Run(() => BackupService.ExportInfs(selected.Select(u => u.InstalledInf), "avant-maj"));
+                Log(bk.Message);
+
+                int ok = 0, fail = 0, i = 0;
+                foreach (var item in selected)
+                {
+                    i++;
+                    SetStatus("Installation " + i + "/" + selected.Count, item.DisplayName);
+                    var current = item;
+                    var outcome = await Task.Run(() => _wu.Install(current,
+                        st => Dispatcher.Invoke(() => current.Status = st)));
+                    item.Status = outcome.Message;
+                    Log(item.DisplayName + " : " + outcome.Message);
+                    if (outcome.Success)
+                    {
+                        ok++;
+                        item.IsDone = true;
+                        item.IsSelected = false;
+                    }
+                    else fail++;
+                    if (outcome.RebootRequired) RebootRequired = true;
+                }
+
+                SetStatus(fail == 0 ? "Installation terminée" : "Installation terminée avec des erreurs",
+                    ok + " installé(s)" + (fail > 0 ? " · " + fail + " en échec (détails dans le journal)" : "")
+                    + (RebootRequired ? " · redémarrage nécessaire" : ""));
+
+                // Mise à jour de la liste des pilotes installés
+                _installedList = await Task.Run(() => InstalledDriverService.GetAll());
+                _installed.Clear();
+                foreach (var d in _installedList) _installed.Add(d);
+                RefreshInstalledView();
+                RefreshBackups();
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Erreur pendant l'installation", ex.Message);
+            }
+            finally
+            {
+                IsBusy = false;
+                NotifyLists();
+            }
+        }
+
+        void SelectAll_Click(object sender, RoutedEventArgs e)
+        {
+            var target = !AllSelected;
+            foreach (var u in Updates.Where(u => !u.IsDone))
+                u.IsSelected = target && !u.IsOlderThanInstalled;
+            NotifyLists();
+        }
+
+        void ItemCheck_Click(object sender, RoutedEventArgs e) => NotifyLists();
+
+        void Reboot_Click(object sender, RoutedEventArgs e)
+        {
+            if (MessageBox.Show(this, "Redémarrer le PC maintenant ? Enregistre ton travail ouvert avant.", "Rsolve Pilotes",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                Proc.Open(OsInfo.SystemTool("shutdown.exe"), "/r /t 5");
+        }
+
+        // ================= Pilotes installés =================
+
+        bool FilterInstalled(object o)
+        {
+            if (!(o is InstalledDriver d)) return false;
+            if (_hideInbox && d.IsInbox) return false;
+            var q = SearchBox?.Text?.Trim();
+            if (string.IsNullOrEmpty(q)) return true;
+            return d.DeviceName.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                   || d.Provider.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                   || d.DeviceClass.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                   || d.Version.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        void RefreshInstalledView()
+        {
+            InstalledView.Refresh();
+            InstalledCount = InstalledView.Cast<object>().Count();
+        }
+
+        void Search_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            SearchHint.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            RefreshInstalledView();
+        }
+
+        void OpenUrl_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is Button b && b.Tag is string url && url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                Proc.Open(url);
+        }
+
+        // ================= Rapport =================
+
+        async void ExportReport_Click(object sender, RoutedEventArgs e)
+        {
+            IsBusy = true;
+            try
+            {
+                if (_sys == null) _sys = await Task.Run(() => SystemInfoService.Get());
+                if (_installedList.Count == 0) _installedList = await Task.Run(() => InstalledDriverService.GetAll());
+                var r = await Task.Run(() => ReportService.Export(_sys, _installedList, Updates.ToList(), Checks.ToList()));
+                Log(r.Message + (r.Ok ? " : " + r.Path : ""));
+                if (r.Ok) Proc.Open(r.Path);
+                else MessageBox.Show(this, r.Message, "Rsolve Pilotes", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally { IsBusy = false; }
+        }
+
+        // ================= Sauvegardes =================
+
+        void RefreshBackups()
+        {
+            Backups.Clear();
+            foreach (var b in BackupService.List()) Backups.Add(b);
+            Notify(nameof(BackupsEmpty));
+        }
+
+        async void RestorePoint_Click(object sender, RoutedEventArgs e)
+        {
+            IsBusy = true;
+            BackupStatus = "Création du point de restauration…";
+            var r = await Task.Run(() => BackupService.CreateRestorePoint("Rsolve Pilotes - point manuel"));
+            BackupStatus = r.Message;
+            Log(r.Message);
+            IsBusy = false;
+        }
+
+        async void BackupAll_Click(object sender, RoutedEventArgs e)
+        {
+            if (MessageBox.Show(this, "Sauvegarder tous les pilotes installés ?\n\nAvec les pilotes de carte graphique, ça peut prendre quelques minutes et peser plusieurs Go.",
+                    "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            IsBusy = true;
+            BackupStatus = "Sauvegarde de tous les pilotes en cours…";
+            var r = await Task.Run(() => BackupService.ExportAll());
+            BackupStatus = r.Message;
+            Log(r.Message + (r.Ok ? " : " + r.Path : ""));
+            RefreshBackups();
+            IsBusy = false;
+        }
+
+        async void RestoreBackup_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(sender is Button b) || !(b.Tag is string path)) return;
+            if (MessageBox.Show(this, "Réinstaller les pilotes de cette sauvegarde ?\n\n" + path, "Rsolve Pilotes",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            IsBusy = true;
+            BackupStatus = "Restauration en cours…";
+            var r = await Task.Run(() => BackupService.Restore(path));
+            BackupStatus = r.Message;
+            Log(r.Message);
+            IsBusy = false;
+        }
+
+        void DeleteBackup_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(sender is Button b) || !(b.Tag is string path)) return;
+            if (MessageBox.Show(this, "Supprimer définitivement cette sauvegarde ?\n\n" + path, "Rsolve Pilotes",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            var r = BackupService.Delete(path);
+            BackupStatus = r.Message;
+            RefreshBackups();
+        }
+
+        void OpenBackupFolder_Click(object sender, RoutedEventArgs e) => Proc.Open(BackupService.Root);
+
+        void OpenRstrui_Click(object sender, RoutedEventArgs e) => Proc.Open(OsInfo.SystemTool("rstrui.exe"));
+
+        // ================= Navigation =================
+
+        void Nav_Checked(object sender, RoutedEventArgs e)
+        {
+            if (PageDrivers == null) return;
+            PageDrivers.Visibility = NavDrivers.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            PageBackups.Visibility = NavBackups.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            PageInfo.Visibility = NavInfo.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            if (NavBackups.IsChecked == true) RefreshBackups();
+        }
+    }
+}

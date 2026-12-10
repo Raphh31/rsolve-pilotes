@@ -1,0 +1,32 @@
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Threading;
+using RsolvePilotes.Infra;
+
+namespace RsolvePilotes
+{
+    public partial class App : Application
+    {
+        protected override void OnStartup(StartupEventArgs e)
+        {
+            Http.Init();
+            DispatcherUnhandledException += OnUnhandled;
+            base.OnStartup(e);
+        }
+
+        void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)
+        {
+            try
+            {
+                var log = Path.Combine(AppPaths.DataDir("Config"), "erreurs.log");
+                File.AppendAllText(log, DateTime.Now + "  " + e.Exception + Environment.NewLine + Environment.NewLine);
+            }
+            catch { }
+            MessageBox.Show("Une erreur inattendue s'est produite :\n\n" + e.Exception.Message +
+                            "\n\nLe détail est dans Config\\erreurs.log.", "Rsolve Pilotes",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+            e.Handled = true;
+        }
+    }
+}

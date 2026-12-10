@@ -1,0 +1,49 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compiler
+        run: dotnet build src/RsolvePilotes/RsolvePilotes.csproj -c Release -nologo -p:Version=1.0.${{ github.run_number }}
+
+      - name: Préparer les fichiers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item src/RsolvePilotes/bin/Release/net48/RsolvePilotes.exe dist/
+          if (Test-Path src/RsolvePilotes/bin/Release/net48/RsolvePilotes.exe.config) {
+            Copy-Item src/RsolvePilotes/bin/Release/net48/RsolvePilotes.exe.config dist/
+          }
+          Compress-Archive -Path dist/* -DestinationPath RsolvePilotes.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RsolvePilotes
+          path: dist/
+
+      - name: Publier la release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Rsolve Pilotes 1.0.${{ github.run_number }}
+          body: |
+            Télécharge **RsolvePilotes.exe** et lance-le (droits admin demandés).
+            Si Windows affiche « Windows a protégé votre ordinateur » : Informations complémentaires, puis Exécuter quand même.
+          files: |
+            dist/RsolvePilotes.exe
+            RsolvePilotes.zip
