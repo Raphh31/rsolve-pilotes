@@ -112,7 +112,7 @@ namespace RsolvePilotes
             ? "Aucune mise à jour de pilote proposée par Windows Update. Tout est à jour de ce côté."
             : "Lance une analyse pour voir les mises à jour disponibles.";
         public bool ChecksEmpty => Checks.Count == 0;
-        public bool AllSelected => Updates.Count > 0 && Updates.Where(u => !u.IsDone && !u.IsOlderThanInstalled).All(u => u.IsSelected);
+        public bool AllSelected => Updates.Count > 0 && Updates.Where(u => !u.IsDone && u.IsSafeForAuto).All(u => u.IsSelected);
         public string SelectAllLabel => AllSelected ? "Tout décocher" : "Tout cocher";
         public bool CanInstall => !_isBusy && Updates.Any(u => u.IsSelected && !u.IsDone);
 
@@ -216,6 +216,36 @@ namespace RsolvePilotes
                     Log("Windows Update : " + msg);
                     StatusDetail = msg;
                 }
+
+                SetStatus("Recherche dans le Catalogue Microsoft…", "Versions plus récentes publiées par les fabricants (réseau, Wi-Fi, Bluetooth, audio…).");
+                try
+                {
+                    var fromCatalog = await Task.Run(() => CatalogService.Search(_installedList, Log));
+                    int added = 0;
+                    foreach (var c in fromCatalog.OrderBy(x => x.IsSchemeMismatch).ThenBy(x => x.DriverClass))
+                    {
+                        // Même périphérique déjà proposé par Windows Update avec une version égale ou plus récente : on garde Windows Update
+                        var key = CatalogService.HardwareKey(c.HardwareId);
+                        var dup = Updates.FirstOrDefault(u => !u.IsCatalog && key != null
+                                                              && key == CatalogService.HardwareKey(u.HardwareId));
+                        if (dup != null)
+                        {
+                            var vDup = Versions.Parse(dup.NewVersion);
+                            var vCat = Versions.Parse(c.NewVersion);
+                            if (vDup == null || vCat == null || vDup >= vCat) continue;
+                            dup.IsSelected = false;
+                            dup.Status = "Version plus récente trouvée dans le Catalogue Microsoft";
+                        }
+                        c.PropertyChanged += (s, a) => { if (a.PropertyName == nameof(DriverUpdateItem.IsSelected)) NotifyLists(); };
+                        Updates.Add(c);
+                        added++;
+                    }
+                    Log(added + " mise(s) à jour trouvée(s) dans le Catalogue Microsoft");
+                }
+                catch (Exception ex)
+                {
+                    Log("Catalogue Microsoft : " + ex.Message);
+                }
                 _analysed = true;
                 NotifyLists();
 
@@ -224,13 +254,13 @@ namespace RsolvePilotes
                 foreach (var c in checks) Checks.Add(c);
                 NotifyLists();
 
-                var todo = Updates.Count(u => !u.IsOlderThanInstalled);
+                var todo = Updates.Count(u => u.IsSafeForAuto && u.IsSelected);
                 var gpuUpdates = Checks.Count(c => c.Status == CheckStatus.Update);
                 if (todo == 0 && gpuUpdates == 0)
                     SetStatus("Tout est à jour", "Aucun pilote à mettre à jour sur ce PC.");
                 else
                     SetStatus(todo + gpuUpdates + " mise(s) à jour trouvée(s)",
-                        (todo > 0 ? todo + " via Windows Update" : "") +
+                        (todo > 0 ? todo + " installable(s) depuis l'appli" : "") +
                         (todo > 0 && gpuUpdates > 0 ? " · " : "") +
                         (gpuUpdates > 0 ? gpuUpdates + " sur le site du fabricant" : ""));
             }
@@ -243,7 +273,7 @@ namespace RsolvePilotes
                 IsBusy = false;
             }
 
-            if (IsAutoMode && Updates.Any(u => u.IsSelected && !u.IsDone))
+            if (IsAutoMode && Updates.Any(u => u.IsSelected && u.IsSafeForAuto && !u.IsDone))
                 await InstallSelectedAsync(auto: true);
         }
 
@@ -253,7 +283,7 @@ namespace RsolvePilotes
 
         async Task InstallSelectedAsync(bool auto)
         {
-            var selected = Updates.Where(u => u.IsSelected && !u.IsDone).ToList();
+            var selected = Updates.Where(u => u.IsSelected && !u.IsDone && (!auto || u.IsSafeForAuto)).ToList();
             if (selected.Count == 0) return;
 
             if (!auto)
@@ -288,8 +318,10 @@ namespace RsolvePilotes
                     i++;
                     SetStatus("Installation " + i + "/" + selected.Count, item.DisplayName);
                     var current = item;
-                    var outcome = await Task.Run(() => _wu.Install(current,
-                        st => Dispatcher.Invoke(() => current.Status = st)));
+                    Action<string> onStatus = st => Dispatcher.Invoke(() => current.Status = st);
+                    var outcome = await Task.Run(() => current.IsCatalog
+                        ? CatalogService.Install(current, onStatus)
+                        : _wu.Install(current, onStatus));
                     item.Status = outcome.Message;
                     Log(item.DisplayName + " : " + outcome.Message);
                     if (outcome.Success)
@@ -328,7 +360,7 @@ namespace RsolvePilotes
         {
             var target = !AllSelected;
             foreach (var u in Updates.Where(u => !u.IsDone))
-                u.IsSelected = target && !u.IsOlderThanInstalled;
+                u.IsSelected = target && u.IsSafeForAuto;
             NotifyLists();
         }
 

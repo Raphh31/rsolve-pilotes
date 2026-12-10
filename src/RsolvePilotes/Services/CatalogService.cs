@@ -1,0 +1,332 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32;
+using RsolvePilotes.Infra;
+using RsolvePilotes.Models;
+
+namespace RsolvePilotes.Services
+{
+    /// <summary>
+    /// Catalogue Microsoft Update (catalog.update.microsoft.com) : base officielle de tous les pilotes
+    /// certifiés publiés par les fabricants, souvent plus à jour que ce que Windows Update propose seul.
+    /// </summary>
+    public static class CatalogService
+    {
+        const string SearchUrl = "https://www.catalog.update.microsoft.com/Search.aspx?q=";
+        const string DownloadDialogUrl = "https://www.catalog.update.microsoft.com/DownloadDialog.aspx";
+
+        // Classes de périphériques interrogées même avec un pilote Windows d'origine
+        static readonly HashSet<string> AlwaysCheck = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "NET", "BLUETOOTH", "MEDIA", "HDC", "SCSIADAPTER", "IMAGE", "CAMERA", "BIOMETRIC" };
+
+        // Classes jamais interrogées (GPU géré à part, le reste n'a pas de pilote fabricant)
+        static readonly HashSet<string> NeverCheck = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "DISPLAY", "MONITOR", "VOLUME", "VOLUMESNAPSHOT", "SOFTWAREDEVICE", "SOFTWARECOMPONENT", "PROCESSOR",
+          "PRINTER", "PRINTQUEUE", "DISKDRIVE", "AUDIOENDPOINT", "KEYBOARD", "MOUSE", "LEGACYDRIVER", "COMPUTER" };
+
+        class CatalogRow
+        {
+            public string Id = "";
+            public string Title = "";
+            public string Products = "";
+            public string Classification = "";
+            public DateTime? Updated;
+            public string Version = "";
+            public long Size;
+        }
+
+        /// <summary>Cherche dans le catalogue une version plus récente pour chaque périphérique.</summary>
+        public static List<DriverUpdateItem> Search(List<InstalledDriver> installed, Action<string> log)
+        {
+            ServicePointManager.DefaultConnectionLimit = Math.Max(ServicePointManager.DefaultConnectionLimit, 8);
+
+            // Un appel par identifiant matériel (VEN_xxxx&DEV_xxxx ou VID_xxxx&PID_xxxx)
+            var targets = new Dictionary<string, InstalledDriver>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in installed)
+            {
+                if (NeverCheck.Contains(d.RawClass)) continue;
+                if (d.IsInbox && !AlwaysCheck.Contains(d.RawClass)) continue;
+                var key = HardwareKey(d.HardwareId);
+                if (key == null || targets.ContainsKey(key)) continue;
+                targets[key] = d;
+            }
+            log?.Invoke("Catalogue Microsoft : " + targets.Count + " périphérique(s) à vérifier");
+
+            var results = new List<DriverUpdateItem>();
+            var gate = new SemaphoreSlim(4);
+            var tasks = targets.Select(async kv =>
+            {
+                await gate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    var item = await Task.Run(() => CheckOne(kv.Key, kv.Value)).ConfigureAwait(false);
+                    if (item != null) lock (results) results.Add(item);
+                }
+                catch (Exception ex)
+                {
+                    log?.Invoke("Catalogue " + kv.Value.DeviceName + " : " + ex.Message);
+                }
+                finally { gate.Release(); }
+            }).ToArray();
+            Task.WaitAll(tasks);
+            return results;
+        }
+
+        public static string HardwareKey(string hwid)
+        {
+            if (string.IsNullOrEmpty(hwid)) return null;
+            var m = Regex.Match(hwid, @"(VEN_[0-9A-F]{4}&DEV_[0-9A-F]{4}|VID_[0-9A-F]{4}&PID_[0-9A-F]{4})", RegexOptions.IgnoreCase);
+            return m.Success ? m.Value.ToUpperInvariant() : null;
+        }
+
+        static DriverUpdateItem CheckOne(string key, InstalledDriver dev)
+        {
+            var html = Http.Get(SearchUrl + Uri.EscapeDataString(key), 30000);
+            var parsed = ParseRows(html);
+            if (parsed.Count == 0 && html.IndexOf("goToDetails", StringComparison.OrdinalIgnoreCase) >= 0)
+                throw new Exception("format de page du catalogue inattendu");
+            var rows = parsed
+                .Where(r => r.Classification.StartsWith("Drivers", StringComparison.OrdinalIgnoreCase))
+                .Where(r => IsCompatible(r))
+                .ToList();
+            if (rows.Count == 0) return null;
+
+            // La plus récente d'abord (date de publication), puis le numéro de version
+            var best = rows
+                .OrderByDescending(r => r.Updated ?? DateTime.MinValue)
+                .ThenByDescending(r => Versions.Parse(r.Version) ?? new Version(0, 0))
+                .First();
+
+            var vNew = Versions.Parse(best.Version);
+            var vOld = Versions.Parse(dev.Version);
+            if (vNew == null || vOld == null) return null;
+
+            bool newer = vNew > vOld;
+            bool schemeMismatch = false;
+            if (!newer)
+            {
+                // Numérotation différente (ex. 25.40.x installé, 1.1147.x proposé) : on se fie à la date
+                bool otherScheme = vNew.Major != vOld.Major;
+                if (otherScheme && best.Updated.HasValue && dev.Date.HasValue
+                    && best.Updated.Value > dev.Date.Value.AddDays(60))
+                    schemeMismatch = true;
+                else
+                    return null;
+            }
+
+            var item = new DriverUpdateItem
+            {
+                CatalogId = best.Id,
+                Title = best.Title,
+                Model = dev.DeviceName,
+                DriverClass = dev.DeviceClass,
+                Provider = ProviderFromTitle(best.Title, dev.Provider),
+                HardwareId = dev.HardwareId,
+                NewVersion = best.Version,
+                InstalledVersion = dev.Version,
+                InstalledInf = dev.InfName,
+                Date = best.Updated,
+                SizeBytes = best.Size,
+                IsSchemeMismatch = schemeMismatch,
+            };
+            if (schemeMismatch)
+            {
+                item.IsSelected = false;
+                item.Status = "Numérotation différente : plus récent d'après la date, à toi de voir";
+            }
+            else
+            {
+                item.IsSelected = true;
+            }
+            return item;
+        }
+
+        static string ProviderFromTitle(string title, string fallback)
+        {
+            // "Realtek Net Driver Update (1125.33.50.909)" ou "MEDIATEK Inc. - Net - 3.6.0.1427"
+            var dash = title.IndexOf(" - ", StringComparison.Ordinal);
+            if (dash > 0) return title.Substring(0, dash).Trim();
+            return string.IsNullOrEmpty(fallback) ? "" : fallback;
+        }
+
+        // ---------- Lecture de la page de résultats ----------
+
+        static List<CatalogRow> ParseRows(string html)
+        {
+            var list = new List<CatalogRow>();
+            var rowRx = new Regex(@"<tr[^>]*\bid=""([0-9a-fA-F\-]{36})_R\d+""[^>]*>(.*?)</tr>",
+                RegexOptions.Singleline | RegexOptions.IgnoreCase);
+            var cellRx = new Regex(@"<td[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase);
+
+            foreach (Match row in rowRx.Matches(html))
+            {
+                var cells = cellRx.Matches(row.Groups[2].Value).Cast<Match>().Select(c => c.Groups[1].Value).ToList();
+                if (cells.Count < 7) continue;
+                var r = new CatalogRow
+                {
+                    Id = row.Groups[1].Value,
+                    Title = Clean(cells[1]),
+                    Products = Clean(cells[2]),
+                    Classification = Clean(cells[3]),
+                    Version = Clean(cells[5]),
+                };
+                if (DateTime.TryParse(Clean(cells[4]), CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out var d))
+                    r.Updated = d;
+                // Taille exacte en octets dans un span caché (…_originalSize)
+                var orig = Regex.Match(cells[6], @"originalSize[^>]*>\s*(\d+)\s*<", RegexOptions.IgnoreCase);
+                if (orig.Success) long.TryParse(orig.Groups[1].Value, out r.Size);
+                list.Add(r);
+            }
+            return list;
+        }
+
+        static string Clean(string cellHtml)
+        {
+            var noTags = Regex.Replace(cellHtml, "<[^>]+>", " ");
+            return Regex.Replace(WebUtility.HtmlDecode(noTags), @"\s+", " ").Trim();
+        }
+
+        // ---------- Compatibilité avec le Windows du PC ----------
+
+        static bool IsCompatible(CatalogRow r)
+        {
+            var arm = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE")?.IndexOf("ARM", StringComparison.OrdinalIgnoreCase) >= 0;
+            var text = r.Title + " " + r.Products;
+            if (!arm && text.IndexOf("ARM64", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+
+            var v = OsInfo.Version;
+            if (v.Major >= 10 && OsInfo.Build >= 22000)
+            {
+                // Windows 11 : "Windows 11 Client, version 24H2 and later" ou "Windows 10, version 1903 and later"
+                var current = CurrentFeatureVersion();
+                foreach (Match m in Regex.Matches(r.Products, @"Windows 11[^,]*?, version (\d{2})H(\d)", RegexOptions.IgnoreCase))
+                {
+                    var needed = int.Parse(m.Groups[1].Value) * 10 + int.Parse(m.Groups[2].Value);
+                    if (current == 0 || needed <= current) return true;
+                }
+                if (Regex.IsMatch(r.Products, @"Windows 11", RegexOptions.IgnoreCase)
+                    && !Regex.IsMatch(r.Products, @"Windows 11[^,]*?, version", RegexOptions.IgnoreCase)) return true;
+                return Regex.IsMatch(r.Products, @"Windows 10[^,]*and later", RegexOptions.IgnoreCase);
+            }
+            if (v.Major >= 10) return r.Products.IndexOf("Windows 10", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (v.Major == 6 && v.Minor == 3) return r.Products.IndexOf("Windows 8.1", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (v.Major == 6 && v.Minor == 2) return Regex.IsMatch(r.Products, @"Windows 8(?!\.1)", RegexOptions.IgnoreCase);
+            if (v.Major == 6 && v.Minor == 1) return r.Products.IndexOf("Windows 7", StringComparison.OrdinalIgnoreCase) >= 0;
+            return false;
+        }
+
+        /// <summary>Version de Windows 11 sous forme 252 pour 25H2, 0 si inconnue.</summary>
+        static int CurrentFeatureVersion()
+        {
+            try
+            {
+                using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                {
+                    var dv = k?.GetValue("DisplayVersion") as string ?? "";
+                    var m = Regex.Match(dv, @"(\d{2})H(\d)", RegexOptions.IgnoreCase);
+                    if (m.Success) return int.Parse(m.Groups[1].Value) * 10 + int.Parse(m.Groups[2].Value);
+                }
+            }
+            catch { }
+            return 0;
+        }
+
+        // ---------- Téléchargement et installation ----------
+
+        public static InstallOutcome Install(DriverUpdateItem item, Action<string> onStatus)
+        {
+            var work = Path.Combine(Path.GetTempPath(), "RsolvePilotes", item.CatalogId);
+            try
+            {
+                onStatus("Recherche du fichier…");
+                var url = GetDownloadUrl(item.CatalogId);
+                if (string.IsNullOrEmpty(url)) return new InstallOutcome { Message = "Lien de téléchargement introuvable dans le catalogue" };
+
+                if (Directory.Exists(work)) Directory.Delete(work, true);
+                var extract = Path.Combine(work, "pilote");
+                Directory.CreateDirectory(extract);
+                var cab = Path.Combine(work, "pilote.cab");
+
+                onStatus("Téléchargement…");
+                using (var wc = new WebClient())
+                {
+                    wc.Headers[HttpRequestHeader.UserAgent] = "RsolvePilotes/1.0";
+                    wc.DownloadFile(url, cab);
+                }
+
+                onStatus("Extraction…");
+                var ex = Proc.Run(OsInfo.SystemTool("expand.exe"), "\"" + cab + "\" -F:* \"" + extract + "\"", 300000);
+                var infs = Directory.GetFiles(extract, "*.inf", SearchOption.AllDirectories);
+                if (infs.Length == 0)
+                    return new InstallOutcome { Message = "Archive vide ou illisible (code " + ex.ExitCode + ")" };
+
+                onStatus("Installation…");
+                var pnputil = OsInfo.SystemTool("pnputil.exe");
+                if (OsInfo.HasModernPnputil)
+                {
+                    var r = Proc.Run(pnputil, "/add-driver \"" + Path.Combine(extract, "*.inf") + "\" /subdirs /install", 900000);
+                    switch (r.ExitCode)
+                    {
+                        case 0: return new InstallOutcome { Success = true, Message = "Installé" };
+                        case 3010: return new InstallOutcome { Success = true, RebootRequired = true, Message = "Installé (redémarrage requis)" };
+                        case 259:
+                            return new InstallOutcome
+                            {
+                                Message = "Pilote ajouté mais Windows a gardé l'actuel (pas meilleur pour ce matériel)"
+                            };
+                        default:
+                            return new InstallOutcome { Message = "Échec de l'installation (pnputil code " + r.ExitCode + ")" };
+                    }
+                }
+
+                int ok = 0;
+                foreach (var inf in infs)
+                    if (Proc.Run(pnputil, "-i -a \"" + inf + "\"", 600000).ExitCode == 0) ok++;
+                return ok > 0
+                    ? new InstallOutcome { Success = true, Message = "Installé" }
+                    : new InstallOutcome { Message = "Échec de l'installation" };
+            }
+            catch (Exception e)
+            {
+                return new InstallOutcome { Message = "Erreur : " + e.Message };
+            }
+            finally
+            {
+                try { if (Directory.Exists(work)) Directory.Delete(work, true); } catch { }
+            }
+        }
+
+        static string GetDownloadUrl(string id)
+        {
+            var payload = "[{\"size\":0,\"languages\":\"\",\"uidInfo\":\"" + id + "\",\"updateID\":\"" + id + "\"}]";
+            var body = "updateIDs=" + Uri.EscapeDataString(payload);
+
+            var req = (HttpWebRequest)WebRequest.Create(DownloadDialogUrl);
+            req.Method = "POST";
+            req.ContentType = "application/x-www-form-urlencoded";
+            req.UserAgent = "RsolvePilotes/1.0";
+            req.Timeout = 30000;
+            var bytes = Encoding.UTF8.GetBytes(body);
+            req.ContentLength = bytes.Length;
+            using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+
+            string html;
+            using (var resp = req.GetResponse())
+            using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                html = reader.ReadToEnd();
+
+            var m = Regex.Match(html, @"files\[\d+\]\.url\s*=\s*'([^']+)'", RegexOptions.IgnoreCase);
+            if (m.Success) return m.Groups[1].Value;
+            m = Regex.Match(html, @"https?://[^'""\s]+\.cab", RegexOptions.IgnoreCase);
+            return m.Success ? m.Value : null;
+        }
+    }
+}

@@ -104,7 +104,8 @@ namespace RsolvePilotes.Services
                 return item;
             }
 
-            // Plusieurs branches possibles (RDNA, anciennes cartes) : on garde celle de la même famille
+            // Adrenalin contient plusieurs branches : 32.0.32xxx (RDNA 3/4) et 32.0.21xxx (RDNA 1/2,
+            // dont la partie graphique des Ryzen). On compare avec la branche la plus proche de la version installée.
             var sameFamily = stores.Where(v => v.Major == installed.Major).ToList();
             if (sameFamily.Count == 0)
             {
@@ -114,7 +115,13 @@ namespace RsolvePilotes.Services
                 return item;
             }
 
-            var latest = sameFamily.Max();
+            var latest = sameFamily.OrderBy(v => Math.Abs((long)v.Build - installed.Build)).First();
+            if (IsIntegratedAmd(gpu.Name))
+            {
+                item.Category = "Graphique intégré AMD (processeur)";
+                item.Url2 = "";
+                item.Url = AmdDriversPage;
+            }
             item.Latest = "Adrenalin " + tag + " (" + latest + ")";
             if (latest > installed)
             {
@@ -128,6 +135,11 @@ namespace RsolvePilotes.Services
             }
             return item;
         }
+
+        /// <summary>"AMD Radeon(TM) Graphics" sans numéro de modèle = partie graphique du processeur.</summary>
+        static bool IsIntegratedAmd(string name)
+            => !Regex.IsMatch(name ?? "", @"\b(RX|R[579]|Vega \d|Pro W?\d|HD \d)\b", RegexOptions.IgnoreCase)
+               && Regex.IsMatch(name ?? "", @"Radeon\s*(\(TM\)|™)?\s*(\d+M?\s*)?Graphics", RegexOptions.IgnoreCase);
 
         static string AmdProductPage(string name)
         {

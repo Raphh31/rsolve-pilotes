@@ -17,6 +17,7 @@ l'exe n'est pas signé. *Informations complémentaires* puis *Exécuter quand m�
 |---|---|
 | Inventaire des pilotes installés | WMI `Win32_PnPSignedDriver` : version, date, ancienneté, signature (WHQL, Windows, signé, non signé) |
 | Mises à jour officielles | API Windows Update (WUA), mêmes pilotes que « Mises à jour facultatives », tous WHQL, téléchargés en direct chez Microsoft |
+| Catalogue Microsoft Update | Recherche par identifiant matériel (VEN/DEV, VID/PID) des versions publiées par les fabricants, filtrées selon la version de Windows, téléchargement du .cab et installation via pnputil |
 | Protection anti-régression | Les pilotes proposés plus anciens que ceux installés sont signalés et décochés |
 | Carte graphique AMD | Compare la version installée à la dernière Adrenalin + lien direct vers la page de la carte |
 | Carte graphique NVIDIA | Interroge le service de pilotes NVIDIA, compare et donne le lien de téléchargement direct |
@@ -46,6 +47,7 @@ Si l'emplacement n'est pas accessible en écriture, l'appli utilise `%LocalAppDa
 ## Sources de données
 
 - Windows Update Agent API (Microsoft, officiel)
+- Catalogue Microsoft Update (catalog.update.microsoft.com)
 - NVIDIA : service `AjaxDriverService` utilisé par la page de pilotes NVIDIA, table des GPU de [ZenitH-AT/nvidia-data](https://github.com/ZenitH-AT/nvidia-data)
 - AMD : notes de version Adrenalin via [nunodxxd/AMD-Software-Adrenalin](https://github.com/nunodxxd/AMD-Software-Adrenalin) (miroir non officiel). Si le miroir s'arrête, l'appli garde le lien vers la page officielle AMD.
 

@@ -13,6 +13,7 @@ namespace RsolvePilotes.Models
     {
         public string DeviceName { get; set; } = "";
         public string DeviceClass { get; set; } = "";
+        public string RawClass { get; set; } = "";
         public string Manufacturer { get; set; } = "";
         public string Provider { get; set; } = "";
         public string Version { get; set; } = "";
@@ -88,8 +89,23 @@ namespace RsolvePilotes.Models
         /// <summary>Windows Update propose parfois un pilote plus ancien que celui installé.</summary>
         public bool IsOlderThanInstalled { get; set; }
 
+        /// <summary>Numérotation différente de celle installée : plus récent seulement d'après la date.</summary>
+        public bool IsSchemeMismatch { get; set; }
+
         /// <summary>Objet COM Windows Update (IUpdate).</summary>
         public object WuUpdate { get; set; }
+
+        /// <summary>Identifiant de la mise à jour dans le Catalogue Microsoft Update.</summary>
+        public string CatalogId { get; set; } = "";
+
+        public bool IsCatalog => !string.IsNullOrEmpty(CatalogId);
+
+        public string Source => IsCatalog ? "Catalogue Microsoft" : "Windows Update";
+
+        public string BadgeLabel => IsCatalog ? "Signé Microsoft" : "WHQL";
+
+        /// <summary>Peut être installé sans confirmation en mode Auto.</summary>
+        public bool IsSafeForAuto => !IsOlderThanInstalled && !IsSchemeMismatch;
 
         public string DisplayName => string.IsNullOrEmpty(Model) ? Title : Model;
 
@@ -97,7 +113,7 @@ namespace RsolvePilotes.Models
         {
             get
             {
-                var parts = new List<string>();
+                var parts = new List<string> { Source };
                 if (!string.IsNullOrEmpty(DriverClass)) parts.Add(DriverClass);
                 if (!string.IsNullOrEmpty(Provider)) parts.Add(Provider);
                 if (Date.HasValue) parts.Add(Format.Date(Date));

@@ -29,6 +29,7 @@ namespace RsolvePilotes.Services
                 {
                     DeviceName = name,
                     DeviceClass = PrettyClass(Wmi.Str(r, "DeviceClass")),
+                    RawClass = Wmi.Str(r, "DeviceClass").ToUpperInvariant(),
                     Manufacturer = Wmi.Str(r, "Manufacturer"),
                     Provider = Wmi.Str(r, "DriverProviderName"),
                     Version = version,
