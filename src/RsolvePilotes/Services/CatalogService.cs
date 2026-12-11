@@ -280,30 +280,59 @@ namespace RsolvePilotes.Services
 
         // ---------- Téléchargement et installation ----------
 
-        /// <summary>Télécharge le .cab du catalogue et l'extrait. Retourne le dossier des .inf.</summary>
+        /// <summary>
+        /// Télécharge le .cab du catalogue et l'extrait. Retourne le dossier des .inf.
+        /// Sécurité : dossier de travail protégé (personne ne peut échanger les fichiers avant l'installation),
+        /// HTTPS en priorité, et l'archive doit porter une signature Microsoft valide si elle arrive en HTTP.
+        /// </summary>
         static string DownloadAndExtract(string catalogId, string work, Action<string> onStatus)
         {
             onStatus("Recherche du fichier…");
             var url = GetDownloadUrl(catalogId);
             if (string.IsNullOrEmpty(url)) throw new Exception("lien de téléchargement introuvable dans le catalogue");
+            if (!IsMicrosoftHost(url)) throw new Exception("lien de téléchargement inattendu (" + new Uri(url).Host + ")");
 
-            if (Directory.Exists(work)) Directory.Delete(work, true);
             var extract = Path.Combine(work, "pilote");
             Directory.CreateDirectory(extract);
             var cab = Path.Combine(work, "pilote.cab");
 
             onStatus("Téléchargement…");
+            var secure = url.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
             using (var wc = new WebClient())
             {
                 wc.Headers[HttpRequestHeader.UserAgent] = "RsolvePilotes/1.0";
-                wc.DownloadFile(url, cab);
+                if (!secure)
+                {
+                    // Les serveurs de Windows Update répondent aussi en HTTPS : on essaie d'abord
+                    try { wc.DownloadFile("https://" + url.Substring("http://".Length), cab); secure = true; }
+                    catch { }
+                }
+                if (!secure) wc.DownloadFile(url, cab);
             }
 
-            onStatus("Extraction…");
-            var ex = Proc.Run(OsInfo.SystemTool("expand.exe"), "\"" + cab + "\" -F:* \"" + extract + "\"", 300000);
-            if (Directory.GetFiles(extract, "*.inf", SearchOption.AllDirectories).Length == 0)
-                throw new Exception("archive vide ou illisible (code " + ex.ExitCode + ")");
+            using (new FileStream(cab, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var signedByMicrosoft = Authenticode.IsSignedBy(cab, "Microsoft");
+                if (!secure && !signedByMicrosoft)
+                    throw new Exception("archive reçue sans HTTPS et sans signature Microsoft valide : installation refusée");
+                onStatus("Extraction…");
+                var ex = Proc.Run(OsInfo.SystemTool("expand.exe"), "\"" + cab + "\" -F:* \"" + extract + "\"", 300000);
+                if (Directory.GetFiles(extract, "*.inf", SearchOption.AllDirectories).Length == 0)
+                    throw new Exception("archive vide ou illisible (code " + ex.ExitCode + ")");
+            }
             return extract;
+        }
+
+        static bool IsMicrosoftHost(string url)
+        {
+            try
+            {
+                var u = new Uri(url);
+                if (u.Scheme != Uri.UriSchemeHttps && u.Scheme != Uri.UriSchemeHttp) return false;
+                var h = u.Host.ToLowerInvariant();
+                return h == "windowsupdate.com" || h.EndsWith(".windowsupdate.com") || h == "microsoft.com" || h.EndsWith(".microsoft.com");
+            }
+            catch { return false; }
         }
 
         static InstallOutcome AddDriver(string folder, bool install)
@@ -331,7 +360,7 @@ namespace RsolvePilotes.Services
 
         public static InstallOutcome Install(DriverUpdateItem item, Action<string> onStatus)
         {
-            var work = Path.Combine(Path.GetTempPath(), "RsolvePilotes", item.CatalogId);
+            var work = SecureTemp.NewDirectory("rsolve-pilote");
             try
             {
                 var folder = DownloadAndExtract(item.CatalogId, work, onStatus);
@@ -344,7 +373,7 @@ namespace RsolvePilotes.Services
             }
             finally
             {
-                try { if (Directory.Exists(work)) Directory.Delete(work, true); } catch { }
+                SecureTemp.Delete(work);
             }
         }
 
@@ -357,16 +386,22 @@ namespace RsolvePilotes.Services
             if (!OsInfo.HasModernPnputil)
                 return new InstallOutcome { Message = "Retour à une version précise disponible à partir de Windows 10" };
 
-            var work = Path.Combine(Path.GetTempPath(), "RsolvePilotes", target.Id);
+            var work = SecureTemp.NewDirectory("rsolve-pilote");
             try
             {
                 var folder = DownloadAndExtract(target.Id, work, onStatus);
 
+                string backupDir = null;
                 if (current.IsOemPackage)
                 {
+                    // Nom du paquet vérifié avant de le passer à pnputil (oemNN.inf uniquement)
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(current.InfName ?? "", @"^oem\d+\.inf$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                        return new InstallOutcome { Message = "Nom de pilote inattendu (" + current.InfName + "), retour annulé" };
+
                     onStatus("Sauvegarde du pilote actuel…");
                     var bk = BackupService.ExportInfs(new[] { current.InfName }, "avant-retour");
                     if (!bk.Ok) return new InstallOutcome { Message = "Sauvegarde du pilote actuel impossible, retour annulé" };
+                    backupDir = bk.Path;
 
                     onStatus("Retrait du pilote actuel…");
                     var del = Proc.Run(OsInfo.SystemTool("pnputil.exe"), "/delete-driver " + current.InfName + " /uninstall /force", 600000);
@@ -376,6 +411,13 @@ namespace RsolvePilotes.Services
 
                 onStatus("Installation de la version " + target.Version + "…");
                 var r = AddDriver(folder, true);
+                if (!r.Success && !string.IsNullOrEmpty(backupDir) && Directory.Exists(backupDir))
+                {
+                    // Échec : on remet le pilote d'avant pour ne pas laisser le périphérique sans pilote
+                    onStatus("Échec, remise du pilote précédent…");
+                    var back = AddDriver(backupDir, true);
+                    r.Message += back.Success ? " · pilote précédent remis" : " · ATTENTION : remets le pilote depuis la sauvegarde " + backupDir;
+                }
                 Proc.Run(OsInfo.SystemTool("pnputil.exe"), "/scan-devices", 120000);
                 if (r.Success) r.Message = "Version " + target.Version + " installée" + (r.RebootRequired ? " (redémarrage requis)" : "");
                 return r;
@@ -386,7 +428,7 @@ namespace RsolvePilotes.Services
             }
             finally
             {
-                try { if (Directory.Exists(work)) Directory.Delete(work, true); } catch { }
+                SecureTemp.Delete(work);
             }
         }
 

@@ -30,6 +30,9 @@ jobs:
             Copy-Item src/RsolvePilotes/bin/Release/net48/RsolvePilotes.exe.config dist/
           }
           Compress-Archive -Path dist/* -DestinationPath RsolvePilotes.zip
+          # Empreinte SHA-256 publiée avec l'exe : la mise à jour intégrée la vérifie
+          $h = (Get-FileHash dist/RsolvePilotes.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path RsolvePilotes.exe.sha256 -Value "$h  RsolvePilotes.exe" -Encoding ascii -NoNewline
 
       - uses: actions/upload-artifact@v4
         with:
@@ -46,4 +49,5 @@ jobs:
             Si Windows affiche « Windows a protégé votre ordinateur » : Informations complémentaires, puis Exécuter quand même.
           files: |
             dist/RsolvePilotes.exe
+            RsolvePilotes.exe.sha256
             RsolvePilotes.zip

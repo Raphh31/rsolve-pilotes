@@ -54,7 +54,8 @@ namespace RsolvePilotes.Services
         /// <summary>Sauvegarde ciblée : uniquement les paquets oemXX.inf qui vont être remplacés.</summary>
         public static OperationResult ExportInfs(IEnumerable<string> oemInfs, string label)
         {
-            var infs = oemInfs.Where(i => !string.IsNullOrEmpty(i) && i.StartsWith("oem", StringComparison.OrdinalIgnoreCase))
+            // Uniquement des noms de paquets tiers valides (oemNN.inf), passés tels quels à pnputil
+            var infs = oemInfs.Where(i => !string.IsNullOrEmpty(i) && System.Text.RegularExpressions.Regex.IsMatch(i, @"^oem\d+\.inf$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (infs.Count == 0) return OperationResult.Success("Rien à sauvegarder (pilotes d'origine Windows)");
             if (!OsInfo.HasModernPnputil)
@@ -152,8 +153,9 @@ namespace RsolvePilotes.Services
             try
             {
                 // Sécurité : on ne supprime que dans le dossier Sauvegardes de l'appli
-                var full = Path.GetFullPath(dir);
-                if (!full.StartsWith(Path.GetFullPath(Root), StringComparison.OrdinalIgnoreCase))
+                var full = Path.GetFullPath(dir).TrimEnd('\\');
+                var root = Path.GetFullPath(Root).TrimEnd('\\') + "\\";
+                if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || full.Length <= root.Length)
                     return OperationResult.Fail("Dossier hors des sauvegardes Rsolve");
                 Directory.Delete(full, true);
                 return OperationResult.Success("Sauvegarde supprimée");

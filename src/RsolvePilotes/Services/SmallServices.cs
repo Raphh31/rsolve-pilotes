@@ -134,69 +134,136 @@ namespace RsolvePilotes.Services
         public Version Version;
         public string Tag = "";
         public string DownloadUrl = "";
+        public string HashUrl = "";
     }
 
-    /// <summary>Mise à jour de l'appli depuis les releases GitHub (le repo doit être public).</summary>
+    /// <summary>
+    /// Mise à jour de l'appli depuis les releases GitHub (le repo doit être public).
+    /// Sécurité : téléchargement uniquement depuis le dépôt attendu, vérification de l'empreinte SHA-256
+    /// publiée avec la release et de l'identité de l'exe, puis remplacement sans script : l'exe en cours
+    /// est renommé (Windows l'autorise) et le nouveau prend sa place dans le même dossier.
+    /// </summary>
     public static class UpdateService
     {
-        public const string Repo = "Raphh31/rsolve-pilotes";
+        public static string Repo = "Raphh31/rsolve-pilotes";
+        public static string AssetName = "RsolvePilotes.exe";
 
         public static Version Current => Assembly.GetExecutingAssembly().GetName().Version;
+
+        static string ExpectedPrefix => "https://github.com/" + Repo + "/releases/download/";
 
         public static UpdateInfo Check()
         {
             try
             {
                 var rel = Http.GetJson("https://api.github.com/repos/" + Repo + "/releases/latest", 10000);
+                if (Json.Get(rel, "draft") is bool d && d) return null;
+                if (Json.Get(rel, "prerelease") is bool pre && pre) return null;
                 var tag = Json.Str(rel, "tag_name");
                 var v = Versions.Parse(tag);
                 if (v == null) return null;
-                var asset = Json.Arr(rel, "assets").FirstOrDefault(a => Json.Str(a, "name").Equals("RsolvePilotes.exe", StringComparison.OrdinalIgnoreCase));
+                var assets = Json.Arr(rel, "assets");
+                var asset = assets.FirstOrDefault(a => Json.Str(a, "name").Equals(AssetName, StringComparison.OrdinalIgnoreCase));
                 if (asset == null) return null;
+                var hash = assets.FirstOrDefault(a => Json.Str(a, "name").Equals(AssetName + ".sha256", StringComparison.OrdinalIgnoreCase));
                 var cur = new Version(Current.Major, Current.Minor, Math.Max(0, Current.Build));
                 var remote = new Version(v.Major, v.Minor, Math.Max(0, v.Build));
                 if (remote <= cur) return null;
-                return new UpdateInfo { Version = remote, Tag = tag, DownloadUrl = Json.Str(asset, "browser_download_url") };
+                var url = Json.Str(asset, "browser_download_url");
+                if (!url.StartsWith(ExpectedPrefix, StringComparison.OrdinalIgnoreCase)) return null;
+                return new UpdateInfo
+                {
+                    Version = remote,
+                    Tag = tag,
+                    DownloadUrl = url,
+                    HashUrl = hash == null ? "" : Json.Str(hash, "browser_download_url"),
+                };
             }
             catch { return null; }
         }
 
-        /// <summary>Télécharge la nouvelle version, la met à la place de l'exe actuel et relance.</summary>
+        /// <summary>Télécharge et vérifie la nouvelle version, la met à la place de l'exe actuel puis la lance. L'appelant doit ensuite quitter.</summary>
         public static OperationResult Apply(UpdateInfo info)
+        {
+            string current, dir, download = null, old = null;
+            try
+            {
+                current = Process.GetCurrentProcess().MainModule.FileName;
+                dir = Path.GetDirectoryName(current);
+                download = Path.Combine(dir, Path.GetFileNameWithoutExtension(current) + ".maj-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
+                old = current + ".ancien";
+
+                if (!info.DownloadUrl.StartsWith(ExpectedPrefix, StringComparison.OrdinalIgnoreCase))
+                    return OperationResult.Fail("Adresse de téléchargement inattendue, mise à jour refusée.");
+
+                Http.Init();
+                using (var wc = new WebClient())
+                {
+                    wc.Headers[HttpRequestHeader.UserAgent] = "Rsolve/1.0";
+                    wc.DownloadFile(info.DownloadUrl, download);
+
+                    // Empreinte publiée par la compilation automatique : le fichier doit être identique octet pour octet
+                    if (!string.IsNullOrEmpty(info.HashUrl))
+                    {
+                        if (!info.HashUrl.StartsWith(ExpectedPrefix, StringComparison.OrdinalIgnoreCase))
+                            return Fail(download, "Adresse de l'empreinte inattendue, mise à jour refusée.");
+                        var expected = (wc.DownloadString(info.HashUrl) ?? "").Trim().Split(' ', '\t', '\r', '\n')[0];
+                        if (!string.Equals(expected, Authenticode.Sha256(download), StringComparison.OrdinalIgnoreCase))
+                            return Fail(download, "Le fichier téléchargé ne correspond pas à l'empreinte publiée : mise à jour annulée.");
+                    }
+                }
+
+                // Le fichier doit être la même appli, dans la version annoncée
+                var name = AssemblyName.GetAssemblyName(download);
+                var expectedName = Assembly.GetExecutingAssembly().GetName().Name;
+                if (!string.Equals(name.Name, expectedName, StringComparison.OrdinalIgnoreCase))
+                    return Fail(download, "Le fichier téléchargé n'est pas " + expectedName + " : mise à jour annulée.");
+                if (new Version(name.Version.Major, name.Version.Minor, Math.Max(0, name.Version.Build)) != info.Version)
+                    return Fail(download, "La version téléchargée ne correspond pas à celle annoncée : mise à jour annulée.");
+
+                // Remplacement : l'exe en cours est renommé, le nouveau prend sa place
+                if (File.Exists(old)) File.Delete(old);
+                File.Move(current, old);
+                try
+                {
+                    File.Move(download, current);
+                }
+                catch
+                {
+                    File.Move(old, current);
+                    throw;
+                }
+                Process.Start(new ProcessStartInfo(current) { UseShellExecute = true, WorkingDirectory = dir });
+                return OperationResult.Success("Mise à jour installée, redémarrage de l'appli");
+            }
+            catch (Exception ex)
+            {
+                return Fail(download, "Mise à jour impossible : " + ex.Message);
+            }
+        }
+
+        static OperationResult Fail(string download, string message)
+        {
+            try { if (download != null && File.Exists(download)) File.Delete(download); } catch { }
+            return OperationResult.Fail(message);
+        }
+
+        /// <summary>Au lancement : supprime l'ancienne version laissée par une mise à jour.</summary>
+        public static void CleanupAfterUpdate()
         {
             try
             {
                 var current = Process.GetCurrentProcess().MainModule.FileName;
-                var newExe = Path.Combine(Path.GetTempPath(), "RsolvePilotes_nouveau.exe");
-                using (var wc = new WebClient())
+                var old = current + ".ancien";
+                for (int i = 0; i < 10 && File.Exists(old); i++)
                 {
-                    wc.Headers[HttpRequestHeader.UserAgent] = "RsolvePilotes/1.0";
-                    wc.DownloadFile(info.DownloadUrl, newExe);
+                    try { File.Delete(old); }
+                    catch { System.Threading.Thread.Sleep(300); } // l'ancienne instance finit de se fermer
                 }
-                if (new FileInfo(newExe).Length < 50000) return OperationResult.Fail("Fichier téléchargé invalide");
-
-                var pid = Process.GetCurrentProcess().Id;
-                var script = Path.Combine(Path.GetTempPath(), "RsolvePilotes_maj.cmd");
-                File.WriteAllText(script,
-                    "@echo off\r\n" +
-                    ":attente\r\n" +
-                    "tasklist /fi \"PID eq " + pid + "\" | find \"" + pid + "\" >nul && (timeout /t 1 /nobreak >nul & goto attente)\r\n" +
-                    "move /y \"" + newExe + "\" \"" + current + "\" >nul\r\n" +
-                    "start \"\" \"" + current + "\"\r\n" +
-                    "del \"%~f0\"\r\n", Encoding.Default);
-
-                Process.Start(new ProcessStartInfo("cmd.exe", "/c \"" + script + "\"")
-                {
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                });
-                return OperationResult.Success("Mise à jour prête, redémarrage de l'appli");
+                foreach (var tmp in Directory.GetFiles(Path.GetDirectoryName(current), Path.GetFileNameWithoutExtension(current) + ".maj-*.tmp"))
+                    try { File.Delete(tmp); } catch { }
             }
-            catch (Exception ex)
-            {
-                return OperationResult.Fail("Mise à jour impossible : " + ex.Message);
-            }
+            catch { }
         }
     }
 }

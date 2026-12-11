@@ -11,6 +11,8 @@ namespace RsolvePilotes
         protected override void OnStartup(StartupEventArgs e)
         {
             Http.Init();
+            // Après une mise à jour : supprime l'ancienne version renommée
+            RsolvePilotes.Services.UpdateService.CleanupAfterUpdate();
             DispatcherUnhandledException += OnUnhandled;
             base.OnStartup(e);
 
