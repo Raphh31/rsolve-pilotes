@@ -210,8 +210,10 @@ namespace RsolvePilotes.Services
 
         static List<StoreDriver> StoreMatches(List<StoreInf> store, DeviceState d)
         {
-            var ids = d.HardwareIds.Concat(d.CompatibleIds).ToArray();
+            // Identifiants précis seulement : jamais une classe générique (le pilote serait forcé sur d'autres appareils)
+            var ids = d.HardwareIds.Concat(d.CompatibleIds).Where(DeviceRules.IsSpecificId).ToArray();
             var result = new List<StoreDriver>();
+            if (ids.Length == 0 || !DeviceRules.SafeToReinstall(d.Class, d.HardwareIds.Concat(d.CompatibleIds).ToArray(), d.Name)) return result;
             foreach (var s in store)
             {
                 var m = DeviceRules.InfMatch(s.Ids, ids, false);
@@ -249,15 +251,19 @@ namespace RsolvePilotes.Services
             }
         }
 
-        /// <summary>Service arrêté ou désactivé ? (WlanSvc seulement s'il existe : PC sans Wi-Fi)</summary>
+        /// <summary>Services qui ne démarrent qu'à la demande : arrêtés, c'est normal ; seulement s'ils sont désactivés.</summary>
+        static bool OnDemand(string name) => string.Equals(name, "bthserv", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Le service est-il dans son état normal ? (exists : faux s'il n'existe pas, ex. pas de Wi-Fi)</summary>
         static bool ServiceRunning(string name, out bool exists)
         {
             exists = false;
             try
             {
-                var s = Wmi.Query("SELECT State FROM Win32_Service WHERE Name='" + name + "'").FirstOrDefault();
+                var s = Wmi.Query("SELECT State, StartMode FROM Win32_Service WHERE Name='" + name + "'").FirstOrDefault();
                 if (s == null) return true;
                 exists = true;
+                if (OnDemand(name)) return !string.Equals(Wmi.Str(s, "StartMode"), "Disabled", StringComparison.OrdinalIgnoreCase);
                 return string.Equals(Wmi.Str(s, "State"), "Running", StringComparison.OrdinalIgnoreCase);
             }
             catch { return true; }
@@ -293,7 +299,7 @@ namespace RsolvePilotes.Services
             foreach (var d in broken)
                 dg.Findings.Add("« " + d.Name + " » : " + DeviceRules.ProblemText(d.Problem).ToLowerInvariant() + ".");
             foreach (var s in dg.StoppedServices)
-                dg.Findings.Add("Le service « " + ServiceLabel(s) + " » est arrêté.");
+                dg.Findings.Add("Le service « " + ServiceLabel(s) + " » est " + (OnDemand(s) ? "désactivé." : "arrêté."));
             foreach (var d in dg.Devices.Where(x => x.RsolveChange != null && x.RsolveChange.Date > DateTime.Now.AddDays(-60) && (!x.Working)))
                 dg.Findings.Add("Rsolve a installé un pilote sur « " + d.Name + " » le " + d.RsolveChange.DateText + " (" + d.RsolveChange.VersionLine + ") : cause probable.");
 
@@ -353,7 +359,10 @@ namespace RsolvePilotes.Services
             if (Step(kind, "Nouvelle détection du matériel…", log, Rescan)) return Finish(kind, log);
 
             // 4. Réinstallation des appareils en panne (le pilote reste sur le PC, Windows le remet proprement)
-            var failing = ReadDevices(kind).Where(d => d.Present && DeviceRules.ReinstallHelps(d.Problem)).ToList();
+            var failing = ReadDevices(kind).Where(d => d.Present && DeviceRules.ReinstallHelps(d.Problem)
+                && DeviceRules.SafeToReinstall(d.Class, d.HardwareIds.Concat(d.CompatibleIds).ToArray(), d.Name)).ToList();
+            foreach (var d in ReadDevices(kind).Where(d => d.Present && DeviceRules.ReinstallHelps(d.Problem)).Except(failing, new SameDevice()))
+                log("« " + d.Name + " » : périphérique de stockage ou système, pas touché par sécurité (à voir dans le Gestionnaire de périphériques).");
             if (failing.Count > 0)
             {
                 foreach (var d in failing)
@@ -406,6 +415,12 @@ namespace RsolvePilotes.Services
             return Finish(kind, log);
         }
 
+        class SameDevice : IEqualityComparer<DeviceState>
+        {
+            public bool Equals(DeviceState a, DeviceState b) => string.Equals(a?.InstanceId, b?.InstanceId, StringComparison.OrdinalIgnoreCase);
+            public int GetHashCode(DeviceState d) => (d.InstanceId ?? "").ToUpperInvariant().GetHashCode();
+        }
+
         /// <summary>Lance une étape puis vérifie : vrai si la famille fonctionne de nouveau.</summary>
         static bool Step(DeviceKind kind, string title, Action<string> log, Action action)
         {
@@ -442,10 +457,10 @@ namespace RsolvePilotes.Services
                 if (s == null) return;
                 if (string.Equals(Wmi.Str(s, "StartMode"), "Disabled", StringComparison.OrdinalIgnoreCase))
                 {
-                    Proc.Run(OsInfo.SystemTool("sc.exe"), "config " + name + " start= auto", 30000);
-                    log("Service « " + ServiceLabel(name) + " » remis en démarrage automatique.");
+                    Proc.Run(OsInfo.SystemTool("sc.exe"), "config " + name + " start= " + (OnDemand(name) ? "demand" : "auto"), 30000);
+                    log("Service « " + ServiceLabel(name) + " » réactivé (démarrage " + (OnDemand(name) ? "à la demande" : "automatique") + ", comme d'origine).");
                 }
-                if (!string.Equals(Wmi.Str(s, "State"), "Running", StringComparison.OrdinalIgnoreCase))
+                if (!OnDemand(name) && !string.Equals(Wmi.Str(s, "State"), "Running", StringComparison.OrdinalIgnoreCase))
                 {
                     var r = Proc.Run(OsInfo.SystemTool("net.exe"), "start " + name, 60000);
                     log(r.ExitCode == 0 || r.ExitCode == 2 ? "Service « " + ServiceLabel(name) + " » démarré." : "Le service « " + ServiceLabel(name) + " » ne démarre pas (code " + r.ExitCode + ").");

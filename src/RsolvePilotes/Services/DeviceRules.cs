@@ -124,6 +124,32 @@ namespace RsolvePilotes.Services
             }
         }
 
+        /// <summary>
+        /// Peut-on désinstaller / changer le pilote de ce périphérique sans risque ? Jamais les contrôleurs de
+        /// stockage, disques, processeurs ni les périphériques système (un port PCI Express retiré fait disparaître
+        /// le disque branché derrière), sauf les contrôleurs audio de la classe Système.
+        /// </summary>
+        public static bool SafeToReinstall(string pnpClass, string[] ids, string name)
+        {
+            var c = (pnpClass ?? "").ToUpperInvariant();
+            if (c == "HDC" || c == "SCSIADAPTER" || c == "DISKDRIVE" || c == "VOLUME" || c == "VOLUMESNAPSHOT"
+                || c == "PROCESSOR" || c == "COMPUTER" || c == "FIRMWARE" || c == "USB" || c == "SECURITYDEVICES") return false;
+            if (c == "SYSTEM") return IsAudio(c, ids, name);
+            return true;
+        }
+
+        /// <summary>
+        /// Identifiant qui désigne un matériel précis (fabricant + modèle), pas une classe générique
+        /// (PCI\CC_0403, HDAUDIO\FUNC_01, *PNP0303) : on ne force un pilote que sur un identifiant précis.
+        /// </summary>
+        public static bool IsSpecificId(string id)
+        {
+            var s = id ?? "";
+            if (Regex.IsMatch(s, @"VEN_|VID_", RegexOptions.IgnoreCase)) return true;
+            if (Regex.IsMatch(s, @"^(ACPI\\|\*)", RegexOptions.IgnoreCase) && !Regex.IsMatch(s, @"PNP[0-9A-F]{4}$", RegexOptions.IgnoreCase)) return true;
+            return false;
+        }
+
         /// <summary>Pas de pilote du tout : il faut en trouver un.</summary>
         public static bool NeedsDriver(int code) => code == 1 || code == 28;
 
