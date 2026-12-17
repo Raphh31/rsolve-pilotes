@@ -1,8 +1,8 @@
 name: Build
 
 on:
+  # Toutes les branches sont compilées (exe d'essai dans l'onglet Actions) ; seule main publie une release
   push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -40,6 +40,7 @@ jobs:
           path: dist/
 
       - name: Publier la release
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}

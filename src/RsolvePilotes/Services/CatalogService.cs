@@ -131,6 +131,8 @@ namespace RsolvePilotes.Services
                     IsMissingDriver = true,
                     IsSelected = true,
                     Status = dev.ErrorText,
+                    DeviceId = dev.DeviceId,
+                    IsSensitive = DeviceRules.IsAudio(dev.ClassName, dev.HardwareIds, dev.Name),
                 };
             }
             return null;
@@ -175,8 +177,16 @@ namespace RsolvePilotes.Services
                 Date = best.Updated,
                 SizeBytes = best.Size,
                 IsSchemeMismatch = schemeMismatch,
+                DeviceId = dev.DeviceId,
+                IsSensitive = DeviceRules.IsAudio(dev.RawClass, new[] { dev.HardwareId }, dev.DeviceName),
             };
-            if (schemeMismatch)
+            if (item.IsSensitive)
+            {
+                // Pilote son : celui du fabricant du PC (Windows Update) reste le plus sûr
+                item.IsSelected = false;
+                item.Status = "Pilote son : celui du fabricant du PC est le plus sûr, à n'installer que si le son pose problème";
+            }
+            else if (schemeMismatch)
             {
                 item.IsSelected = false;
                 item.Status = "Numérotation différente : plus récent d'après la date, à toi de voir";
@@ -358,12 +368,49 @@ namespace RsolvePilotes.Services
                 : new InstallOutcome { Message = "Échec de l'installation" };
         }
 
+        /// <summary>Tous les identifiants matériels d'un périphérique (le plus précis d'abord), ou null s'il est introuvable.</summary>
+        static string[] DeviceIds(string deviceId)
+        {
+            if (string.IsNullOrEmpty(deviceId)) return null;
+            try
+            {
+                var o = Wmi.Query("SELECT HardwareID, CompatibleID FROM Win32_PnPEntity WHERE DeviceID='" + deviceId.Replace("\\", "\\\\").Replace("'", "\\'") + "'").FirstOrDefault();
+                if (o == null) return null;
+                var hw = Wmi.Raw(o, "HardwareID") as string[] ?? new string[0];
+                return hw.Length > 0 ? hw : null;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Le paquet téléchargé prend-il vraiment en charge CE périphérique ? Le Catalogue est interrogé avec
+        /// VEN/DEV seulement : il renvoie aussi des paquets faits pour d'autres modèles de PC. Pour le son, le paquet
+        /// doit citer le modèle exact (SUBSYS), sinon il pourrait remplacer le pilote du fabricant et couper le son.
+        /// Retourne null si c'est bon, sinon la raison du refus.
+        /// </summary>
+        static string CheckFits(string folder, string deviceId, string hardwareId, bool sensitive)
+        {
+            var ids = DeviceIds(deviceId) ?? (string.IsNullOrEmpty(hardwareId) ? null : new[] { hardwareId });
+            if (ids == null) return null;
+            var declared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var inf in Directory.GetFiles(folder, "*.inf", SearchOption.AllDirectories))
+            {
+                try { declared.UnionWith(DeviceRules.InfIds(File.ReadAllText(inf))); } catch { }
+            }
+            if (DeviceRules.InfMatch(declared, ids, sensitive) != null) return null;
+            return sensitive && DeviceRules.InfMatch(declared, ids, false) != null
+                ? "pilote son prévu pour d'autres modèles de PC (il pourrait couper le son), installation annulée"
+                : "ce paquet ne prend pas en charge ce périphérique précis, installation annulée";
+        }
+
         public static InstallOutcome Install(DriverUpdateItem item, Action<string> onStatus)
         {
             var work = SecureTemp.NewDirectory("rsolve-pilote");
             try
             {
                 var folder = DownloadAndExtract(item.CatalogId, work, onStatus);
+                var refused = CheckFits(folder, item.DeviceId, item.HardwareId, item.IsSensitive);
+                if (refused != null) return new InstallOutcome { Message = "Pas installé : " + refused };
                 onStatus("Installation…");
                 return AddDriver(folder, true);
             }
@@ -390,6 +437,8 @@ namespace RsolvePilotes.Services
             try
             {
                 var folder = DownloadAndExtract(target.Id, work, onStatus);
+                var refused = CheckFits(folder, current.DeviceId, current.HardwareId, DeviceRules.IsAudio(current.RawClass, new[] { current.HardwareId }, current.DeviceName));
+                if (refused != null) return new InstallOutcome { Message = "Pas installé : " + refused };
 
                 string backupDir = null;
                 if (current.IsOemPackage)
