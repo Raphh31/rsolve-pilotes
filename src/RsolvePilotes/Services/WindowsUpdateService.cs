@@ -63,9 +63,22 @@ namespace RsolvePilotes.Services
                         item.IsOlderThanInstalled = true;
                 }
 
+                // « Mises à jour facultatives » de Windows : il ne les installe pas seul, c'est voulu
+                var optional = Try(() => (bool)u.BrowseOnly, false);
+                item.IsOptional = optional;
+                // Matériel supposé fonctionner : Engine lève la prudence s'il s'avère sans pilote
+                var caution = DeviceRules.UpdateCaution(item.DriverClass, new[] { item.HardwareId }, item.Model + " " + item.Title, true, optional);
+                if (match != null && match.DeviceId.Length > 0) item.DeviceId = match.DeviceId;
+
                 if (item.IsOlderThanInstalled)
                 {
                     item.Status = "Plus ancien ou identique à celui installé : déconseillé";
+                    item.IsSelected = false;
+                }
+                else if (caution != null)
+                {
+                    item.IsSensitive = true;
+                    item.Status = caution;
                     item.IsSelected = false;
                 }
                 else
@@ -124,6 +137,19 @@ namespace RsolvePilotes.Services
             {
                 return new InstallOutcome { Message = "Erreur : " + ex.Message };
             }
+        }
+
+        /// <summary>Masque une mise à jour de pilote : Windows Update ne la proposera ni ne l'installera plus.</summary>
+        public bool Hide(DriverUpdateItem item)
+        {
+            try
+            {
+                dynamic u = item.WuUpdate;
+                if (u == null) return false;
+                u.IsHidden = true;
+                return true;
+            }
+            catch { return false; }
         }
 
         public static string Explain(Exception ex)

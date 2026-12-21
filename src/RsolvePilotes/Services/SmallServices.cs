@@ -202,15 +202,16 @@ namespace RsolvePilotes.Services
                     wc.Headers[HttpRequestHeader.UserAgent] = "Rsolve/1.0";
                     wc.DownloadFile(info.DownloadUrl, download);
 
-                    // Empreinte publiée par la compilation automatique : le fichier doit être identique octet pour octet
-                    if (!string.IsNullOrEmpty(info.HashUrl))
-                    {
-                        if (!info.HashUrl.StartsWith(ExpectedPrefix, StringComparison.OrdinalIgnoreCase))
-                            return Fail(download, "Adresse de l'empreinte inattendue, mise à jour refusée.");
-                        var expected = (wc.DownloadString(info.HashUrl) ?? "").Trim().Split(' ', '\t', '\r', '\n')[0];
-                        if (!string.Equals(expected, Authenticode.Sha256(download), StringComparison.OrdinalIgnoreCase))
-                            return Fail(download, "Le fichier téléchargé ne correspond pas à l'empreinte publiée : mise à jour annulée.");
-                    }
+                    // Empreinte publiée par la compilation automatique : obligatoire, et le fichier doit être identique octet pour octet
+                    if (string.IsNullOrEmpty(info.HashUrl))
+                        return Fail(download, "Cette version n'a pas d'empreinte SHA-256 publiée : mise à jour refusée par sécurité. Télécharge-la à la main depuis GitHub.");
+                    if (!info.HashUrl.StartsWith(ExpectedPrefix, StringComparison.OrdinalIgnoreCase))
+                        return Fail(download, "Adresse de l'empreinte inattendue, mise à jour refusée.");
+                    var expected = SignatureRules.ParseSha256(wc.DownloadString(info.HashUrl));
+                    if (expected == null)
+                        return Fail(download, "Empreinte publiée illisible : mise à jour annulée.");
+                    if (!string.Equals(expected, Authenticode.Sha256(download), StringComparison.OrdinalIgnoreCase))
+                        return Fail(download, "Le fichier téléchargé ne correspond pas à l'empreinte publiée : mise à jour annulée.");
                 }
 
                 // Le fichier doit être la même appli, dans la version annoncée

@@ -64,6 +64,61 @@ namespace RsolvePilotes.Services
             return false;
         }
 
+        /// <summary>
+        /// Raison de ne pas cocher d'office une mise à jour de pilote (et de ne jamais l'installer en automatique),
+        /// ou null si elle est sans risque. Règle de technicien : on ne change pas un pilote qui marche quand
+        /// un mauvais choix peut couper le son, empêcher Windows de démarrer ou abîmer le BIOS.
+        /// deviceWorks : le matériel a déjà un pilote (sinon il faut bien lui en trouver un).
+        /// optional : Windows Update la range dans « Mises à jour facultatives » (Windows ne l'installe pas seul).
+        /// </summary>
+        public static string UpdateCaution(string pnpClass, string[] ids, string name, bool deviceWorks, bool optional)
+        {
+            var c = (pnpClass ?? "").ToUpperInvariant();
+            if (c == "FIRMWARE")
+                return "Mise à jour du BIOS ou d'un firmware : à faire seule, PC branché sur secteur, jamais avec d'autres pilotes.";
+            if (!deviceWorks) return null;
+            if (IsAudio(c, ids, name))
+                return "Pilote son : le son marche, on n'y touche pas (un autre pilote peut le couper). À installer seulement si le son pose problème.";
+            if (c == "HDC" || c == "SCSIADAPTER")
+                return "Contrôleur de disque : un mauvais pilote peut empêcher Windows de démarrer. Celui en place suffit.";
+            if (c == "DISPLAY")
+                return "Carte graphique : passe plutôt par le logiciel du fabricant (AMD, NVIDIA, Intel), vérifié plus bas.";
+            if (optional)
+                return "Facultatif : Windows ne l'installe pas tout seul. Utile seulement si ce matériel pose problème.";
+            return null;
+        }
+
+        /// <summary>
+        /// Classes que le Catalogue Microsoft ne doit pas proposer pour un matériel qui marche : ses paquets sont
+        /// cherchés par puce (VEN/DEV), donc souvent faits pour un autre modèle de PC. Pour le son, le stockage,
+        /// le chipset ou le BIOS, c'est là que ça casse.
+        /// </summary>
+        public static bool CatalogSkips(string pnpClass, string[] ids, string name)
+        {
+            var c = (pnpClass ?? "").ToUpperInvariant();
+            if (c == "FIRMWARE" || c == "HDC" || c == "SCSIADAPTER" || c == "SYSTEM" || c == "DISPLAY"
+                || c == "EXTENSION" || c == "SOFTWARECOMPONENT" || c == "AUDIOPROCESSINGOBJECT") return true;
+            return IsAudio(c, ids, name);
+        }
+
+        /// <summary>
+        /// Le périphérique va-t-il moins bien après l'installation d'un pilote ? Retourne la raison, ou null.
+        /// activeOutputs : sorties son actives (haut-parleurs, casque…) avant et après, -1 si inconnu.
+        /// </summary>
+        public static string WorseAfterInstall(bool presentBefore, int problemBefore, bool presentAfter, int problemAfter,
+            int activeOutputsBefore, int activeOutputsAfter, bool rebootPending)
+        {
+            if (presentBefore && !presentAfter) return "le périphérique a disparu";
+            // 14 : « redémarrage nécessaire », normal juste après une installation
+            if (problemBefore == 0 && problemAfter != 0 && problemAfter != 14) return "le périphérique est en erreur (" + ProblemText(problemAfter) + ")";
+            if (!rebootPending && activeOutputsBefore > 0 && activeOutputsAfter == 0) return "plus aucune sortie son active";
+            return null;
+        }
+
+        /// <summary>Nom d'un paquet de pilote publié (oem12.inf, hdaudio.inf) : un nom de fichier seul, sans chemin.</summary>
+        public static bool IsPublishedInfName(string name)
+            => Regex.IsMatch(name ?? "", @"^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*\.inf$", RegexOptions.IgnoreCase) && !(name ?? "").Contains("..");
+
         /// <summary>Le périphérique fait-il partie de la famille demandée ?</summary>
         public static bool IsKind(DeviceKind kind, string pnpClass, string[] hardwareIds, string[] compatibleIds, string name)
         {

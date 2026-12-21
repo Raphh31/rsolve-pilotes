@@ -19,15 +19,16 @@ l'exe n'est pas signé. *Informations complémentaires* puis *Exécuter quand m�
 | Mises à jour officielles | API Windows Update (WUA), mêmes pilotes que « Mises à jour facultatives », tous WHQL, téléchargés en direct chez Microsoft |
 | Catalogue Microsoft Update | Recherche par identifiant matériel (VEN/DEV, VID/PID) des versions publiées par les fabricants, filtrées selon la version de Windows, téléchargement du .cab et installation via pnputil |
 | Protection anti-régression | Les pilotes proposés plus anciens que ceux installés sont signalés et décochés |
-| Pilotes son protégés | Ceux du Catalogue ne sont plus cochés ni installés d'office (souvent propres au fabricant du PC) ; un paquet du Catalogue n'est installé que s'il cite ce périphérique précis, et pour le son le modèle de PC exact |
+| Pilotes à risque jamais cochés d'office | Son, contrôleur de disque, carte graphique, BIOS et pilotes facultatifs d'un matériel qui marche : proposés avec la raison, jamais installés tout seuls, même en mode Auto. Un paquet du Catalogue n'est installé que s'il cite ce périphérique précis, et pour le son le modèle de PC exact |
+| Contrôle après installation | Le périphérique est relu après chaque pilote. S'il a disparu, s'il est en erreur ou si le son n'a plus de sortie, le pilote d'avant est remis tout seul |
 | Un périphérique a disparu ? | Plus de son, plus de Wi-Fi, Bluetooth absent : diagnostic en clair puis réparation en un clic (services, réactivation, nouvelle détection, réinstallation de l'appareil, pilote manquant en ligne, pilote d'avant encore sur le PC), arrêt dès que ça remarche |
 | Carte graphique AMD | Compare la version installée à la dernière Adrenalin + lien direct vers la page de la carte |
 | Carte graphique NVIDIA | Interroge le service de pilotes NVIDIA, compare et donne le lien de téléchargement direct |
 | Intel, chipset, carte mère, BIOS | Liens directs vers la bonne page support (MSI, ASUS, Gigabyte, Dell, HP, Lenovo, Acer…), alerte si BIOS de plus de 2 ans |
-| Mode Manuel / Auto | Manuel : tu coches et tu installes. Auto : après l'analyse, tout ce qui est compatible s'installe seul |
+| Mode Manuel / Auto | Manuel : tu coches et tu installes. Auto : après l'analyse, tout ce qui est compatible et sans risque s'installe seul |
 | Sécurité avant installation | Point de restauration + sauvegarde des pilotes qui vont être remplacés |
 | Sauvegardes | Sauvegarde complète, restauration, suppression |
-| Rapport | Export HTML (lisible, imprimable) + TXT |
+| Rapport | Export HTML (sombre à l'écran, blanc à l'impression) + TXT, ouvert sans droits administrateur |
 | Infos PC | Windows, CPU, RAM (barrettes), carte mère, BIOS, GPU, disques |
 
 ## Dossiers créés à côté de l'exe
@@ -54,6 +55,8 @@ Si l'emplacement n'est pas accessible en écriture, l'appli utilise `%LocalAppDa
 - AMD : notes de version Adrenalin via [nunodxxd/AMD-Software-Adrenalin](https://github.com/nunodxxd/AMD-Software-Adrenalin) (miroir non officiel). Si le miroir s'arrête, l'appli garde le lien vers la page officielle AMD.
 
 ## Développement
+
+Le moteur (`Services/`, `Models/`, `Infra/Security.cs`, `SignatureRules.cs`, `DesktopShell.cs`, `Helpers.cs`, `ReportStyle.cs`) est le même que celui de la Boîte à outils : il y est corrigé et testé, puis recopié ici.
 
 Projet WPF en C#, `src/RsolvePilotes`. Compilation :
 

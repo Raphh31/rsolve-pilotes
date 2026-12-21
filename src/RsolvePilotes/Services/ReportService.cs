@@ -59,7 +59,7 @@ td{padding:6px 8px;border-bottom:1px solid #EEF2F6;vertical-align:top}
 .whql{background:#D5F5EF;color:#085041}.win{background:#E8EEF3;color:#0F2A44}.sig{background:#FFF3D6;color:#7A5200}.uns{background:#FDE2E2;color:#8A1F1F}
 .up{background:#FFF3D6;color:#7A5200}.ok{background:#D5F5EF;color:#085041}
 footer{margin-top:32px;color:#8CA3BA;font-size:12px;text-align:center}
-</style></head><body><div class=""wrap"">");
+").Append(Rsolve.Core.ReportStyle.DarkScreenCss).Append(@"</style></head><body><div class=""wrap"">");
 
             sb.Append(@"<header><div class=""logo"">R</div><div><h1>Rapport du PC ").Append(E(sys.ComputerName))
               .Append(@"</h1><div class=""sub"">Généré par Rsolve Pilotes le ").Append(DateTime.Now.ToString("dd/MM/yyyy à HH:mm"))

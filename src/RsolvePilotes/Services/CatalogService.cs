@@ -24,8 +24,9 @@ namespace RsolvePilotes.Services
         const string DownloadDialogUrl = "https://www.catalog.update.microsoft.com/DownloadDialog.aspx";
 
         // Classes de périphériques interrogées même avec un pilote Windows d'origine
+        // (pas le son ni le stockage : DeviceRules.CatalogSkips)
         static readonly HashSet<string> AlwaysCheck = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        { "NET", "BLUETOOTH", "MEDIA", "HDC", "SCSIADAPTER", "IMAGE", "CAMERA", "BIOMETRIC" };
+        { "NET", "BLUETOOTH", "IMAGE", "CAMERA", "BIOMETRIC" };
 
         // Classes jamais interrogées (GPU géré à part, le reste n'a pas de pilote fabricant)
         static readonly HashSet<string> NeverCheck = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -53,6 +54,8 @@ namespace RsolvePilotes.Services
             foreach (var d in installed)
             {
                 if (NeverCheck.Contains(d.RawClass)) continue;
+                // Matériel qui marche : jamais de pilote du Catalogue pour le son, le stockage, le chipset, le BIOS
+                if (DeviceRules.CatalogSkips(d.RawClass, new[] { d.HardwareId }, d.DeviceName)) continue;
                 if (d.IsInbox && !AlwaysCheck.Contains(d.RawClass)) continue;
                 var key = HardwareKey(d.HardwareId);
                 if (key == null || targets.ContainsKey(key)) continue;
@@ -441,6 +444,7 @@ namespace RsolvePilotes.Services
                 if (refused != null) return new InstallOutcome { Message = "Pas installé : " + refused };
 
                 string backupDir = null;
+                var before = DriverGuard.Take(current.DeviceId);
                 if (current.IsOemPackage)
                 {
                     // Nom du paquet vérifié avant de le passer à pnputil (oemNN.inf uniquement)
@@ -468,7 +472,18 @@ namespace RsolvePilotes.Services
                     r.Message += back.Success ? " · pilote précédent remis" : " · ATTENTION : remets le pilote depuis la sauvegarde " + backupDir;
                 }
                 Proc.Run(OsInfo.SystemTool("pnputil.exe"), "/scan-devices", 120000);
-                if (r.Success) r.Message = "Version " + target.Version + " installée" + (r.RebootRequired ? " (redémarrage requis)" : "");
+                if (r.Success)
+                {
+                    r.Message = "Version " + target.Version + " installée" + (r.RebootRequired ? " (redémarrage requis)" : "");
+                    // Le paquet d'avant a été retiré : s'il faut revenir en arrière, on repart de sa sauvegarde
+                    var problem = DriverGuard.Verify(before, r.RebootRequired, onStatus, () =>
+                    {
+                        if (string.IsNullOrEmpty(backupDir) || !Directory.Exists(backupDir)) return "pas de sauvegarde du pilote d'avant.";
+                        var back = AddDriver(backupDir, true);
+                        return back.Success ? null : "sauvegarde " + backupDir + " non réinstallée.";
+                    });
+                    if (problem != null) { r.Success = false; r.Message = problem; }
+                }
                 return r;
             }
             catch (Exception e)

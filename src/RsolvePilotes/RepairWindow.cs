@@ -34,13 +34,14 @@ namespace RsolvePilotes
         };
         readonly TextBlock _more = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
         DeviceKind _kind;
-        bool _busy;
+        bool _busy, _repairing;
 
         public bool Changed { get; private set; }
 
         public RepairWindow(DeviceKind kind = DeviceKind.Son)
         {
             _kind = kind;
+            DarkTitle.Apply(this);
             Title = "Un périphérique a disparu ?";
             Width = 760;
             Height = 720;
@@ -93,6 +94,7 @@ namespace RsolvePilotes
             actPanel.Children.Add(buttons);
             _log.Background = Brush("Surface2Brush");
             _log.Foreground = Brush("TextBrush");
+            _log.Visibility = Visibility.Collapsed;   // apparaît à la première ligne
             actPanel.Children.Add(_log);
             _more.Text = "Si ça ne suffit pas : 1. Redémarre le PC. 2. Windows Update > Options avancées > Mises à jour facultatives > Mises à jour de pilotes. "
                          + "3. Site d'assistance du fabricant du PC avec le modèle exact (pack audio, Intel Smart Sound, Wi-Fi). "
@@ -114,7 +116,7 @@ namespace RsolvePilotes
 
         static Border Card() => new Border { Style = St("Card"), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 10) };
 
-        void Log(string s) => Dispatcher.BeginInvoke(new Action(() => { _log.AppendText(s + Environment.NewLine); _log.ScrollToEnd(); }));
+        void Log(string s) => Dispatcher.BeginInvoke(new Action(() => { _log.Visibility = Visibility.Visible; _log.AppendText(s + Environment.NewLine); _log.ScrollToEnd(); }));
 
         void SetBusy(bool busy)
         {
@@ -129,6 +131,7 @@ namespace RsolvePilotes
             _kind = kind;
             foreach (var kv in _choices) kv.Value.Style = St(kv.Key == kind ? "PrimaryButton" : "SecondaryButton");
             _log.Clear();
+            _log.Visibility = Visibility.Collapsed;
             _more.Visibility = Visibility.Collapsed;
             await DiagnoseAsync();
         }
@@ -200,6 +203,7 @@ namespace RsolvePilotes
         {
             if (_busy) return;
             SetBusy(true);
+            _repairing = true;
             _log.Clear();
             var kind = _kind;
             var opt = new RepairOptions
@@ -211,7 +215,7 @@ namespace RsolvePilotes
             DeviceDiagnosis after = null;
             try { after = await Task.Run(() => DeviceRepairService.Repair(kind, opt, Log)); }
             catch (Exception ex) { Log("Erreur : " + ex.Message); }
-            finally { SetBusy(false); }
+            finally { _repairing = false; SetBusy(false); }
             Changed = true;
             if (after != null)
             {
@@ -223,10 +227,11 @@ namespace RsolvePilotes
         async Task RollBackAsync(DeviceState d)
         {
             if (_busy) return;
-            if (MessageBox.Show(this, "Remettre sur « " + d.Name + " » le pilote " + d.Previous.Text + " (encore présent sur le PC) ?\n\nUn point de restauration est créé avant.",
+            if (DarkMessageBox.Show(this, "Remettre sur « " + d.Name + " » le pilote " + d.Previous.Text + " (encore présent sur le PC) ?\n\nUn point de restauration est créé avant.",
                     "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
             SetBusy(true);
+            _repairing = true;
             _log.Clear();
             try
             {
@@ -240,8 +245,18 @@ namespace RsolvePilotes
                 Log(err == null ? "Fait." : "Pas fait : " + err);
                 Changed = true;
             }
-            finally { SetBusy(false); }
+            catch (Exception ex) { Log("Erreur : " + ex.Message); }
+            finally { _repairing = false; SetBusy(false); }
             await DiagnoseAsync();
+        }
+
+        /// <summary>Pas de fermeture au milieu d'une réparation : le matériel resterait sans pilote.</summary>
+        protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            if (!_repairing) return;
+            e.Cancel = true;
+            Log("Réparation en cours : la fenêtre pourra être fermée à la fin.");
         }
     }
 }

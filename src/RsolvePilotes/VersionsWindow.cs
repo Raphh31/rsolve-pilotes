@@ -30,6 +30,7 @@ namespace RsolvePilotes
             _driver = driver;
             _engine = engine;
 
+            DarkTitle.Apply(this);
             Title = "Versions de " + driver.DeviceName;
             Width = 640;
             Height = 560;
@@ -140,7 +141,7 @@ namespace RsolvePilotes
                       "Le pilote actuel (" + _driver.Version + ") est sauvegardé puis retiré, et un point de restauration est créé.";
             if (_driver.RawClass.Equals("NET", StringComparison.OrdinalIgnoreCase))
                 msg += "\n\nC'est une carte réseau : la connexion peut couper quelques secondes.";
-            if (MessageBox.Show(this, msg, "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            if (DarkMessageBox.Show(this, msg, "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
 
             IsEnabled = false;
@@ -153,16 +154,27 @@ namespace RsolvePilotes
                 Changed = true;
                 if (outcome.RebootRequired) RebootRequired = true;
                 if (outcome.Success)
-                    MessageBox.Show(this, outcome.Message + (outcome.RebootRequired ? "\n\nRedémarre le PC pour finir." : ""), "Rsolve Pilotes",
+                    DarkMessageBox.Show(this, outcome.Message + (outcome.RebootRequired ? "\n\nRedémarre le PC pour finir." : ""), "Rsolve Pilotes",
                         MessageBoxButton.OK, MessageBoxImage.Information);
                 else
-                    MessageBox.Show(this, outcome.Message + "\n\nTu peux remettre l'ancien pilote depuis l'onglet Sauvegardes.", "Rsolve Pilotes",
+                    DarkMessageBox.Show(this, outcome.Message + "\n\nTu peux remettre l'ancien pilote depuis l'onglet Sauvegardes.", "Rsolve Pilotes",
                         MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch (Exception ex)
+            {
+                _status.Text = "Installation interrompue : " + ex.Message;
             }
             finally
             {
                 IsEnabled = true;
             }
+        }
+
+        /// <summary>Pas de fermeture au milieu d'un changement de pilote : le matériel resterait sans pilote.</summary>
+        protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            if (!IsEnabled) e.Cancel = true;
         }
     }
 }

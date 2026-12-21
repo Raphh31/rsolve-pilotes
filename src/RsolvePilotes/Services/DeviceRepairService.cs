@@ -529,6 +529,31 @@ namespace RsolvePilotes.Services
             return null;
         }
 
+        /// <summary>
+        /// Remet de force un paquet déjà publié sur le PC (oem12.inf, ou un pilote de Windows comme hdaudio.inf) sur
+        /// le matériel qui porte ces identifiants. Le paquet doit être dans le magasin de pilotes de Windows (protégé).
+        /// Retourne null si c'est fait, sinon la raison.
+        /// </summary>
+        public static string ForceStoreDriver(string publishedInf, string[] deviceIds, out bool reboot)
+        {
+            reboot = false;
+            if (!DeviceRules.IsPublishedInfName(publishedInf)) return "nom de paquet inattendu (" + publishedInf + ").";
+            var published = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "INF", publishedInf);
+            var sb = new StringBuilder(1024);
+            if (!SetupGetInfDriverStoreLocationW(published, IntPtr.Zero, null, sb, sb.Capacity, out _))
+                return "paquet " + publishedInf + " introuvable dans le magasin de pilotes (" + Marshal.GetLastWin32Error() + ").";
+            var storeInf = sb.ToString();
+            var storeRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "DriverStore") + "\\";
+            if (!Path.GetFullPath(storeInf).StartsWith(storeRoot, StringComparison.OrdinalIgnoreCase)) return "emplacement du paquet inattendu.";
+            string text;
+            try { text = File.ReadAllText(storeInf); } catch (Exception ex) { return "paquet illisible : " + ex.Message; }
+            var id = DeviceRules.InfMatch(text, deviceIds, false);
+            if (id == null) return "le paquet " + publishedInf + " ne cite pas ce matériel.";
+            if (!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, id, storeInf, INSTALLFLAG_FORCE, out reboot))
+                return "installation refusée par Windows (" + Marshal.GetLastWin32Error() + ").";
+            return null;
+        }
+
         // =====================================================================
         //  Windows : détection, activation, désinstallation d'un appareil
         // =====================================================================

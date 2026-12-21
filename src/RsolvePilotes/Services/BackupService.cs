@@ -14,22 +14,35 @@ namespace RsolvePilotes.Services
     {
         public static string Root => AppPaths.DataDir("Sauvegardes");
 
-        public static OperationResult CreateRestorePoint(string description)
+        const string RestoreKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore";
+
+        /// <summary>
+        /// Crée un point de restauration. type : 10 = installation de pilote, 0 = installation d'application,
+        /// 12 = modification des réglages.
+        /// </summary>
+        public static OperationResult CreateRestorePoint(string description, int type = 10)
         {
+            // Windows limite à un point de restauration par 24 h : on lève la limite le temps de l'appel,
+            // puis on remet le réglage d'origine (on ne change pas durablement la configuration du client)
+            object previous = null;
+            bool changed = false;
             try
             {
-                // Windows limite à un point de restauration par 24 h : on lève la limite pour l'appli
-                try
+                using (var key = Registry.LocalMachine.CreateSubKey(RestoreKey))
                 {
-                    using (var key = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore"))
-                        key?.SetValue("SystemRestorePointCreationFrequency", 0, RegistryValueKind.DWord);
+                    previous = key?.GetValue("SystemRestorePointCreationFrequency");
+                    key?.SetValue("SystemRestorePointCreationFrequency", 0, RegistryValueKind.DWord);
+                    changed = key != null;
                 }
-                catch { }
+            }
+            catch { }
 
+            try
+            {
                 using (var mc = new ManagementClass(@"\\.\root\default", "SystemRestore", null))
                 {
-                    // 10 = installation de pilote, 100 = début de modification système
-                    var result = mc.InvokeMethod("CreateRestorePoint", new object[] { description, 10, 100 });
+                    // 100 = début de modification système
+                    var result = mc.InvokeMethod("CreateRestorePoint", new object[] { description, type, 100 });
                     var code = Convert.ToUInt32(result);
                     if (code == 0) return OperationResult.Success("Point de restauration créé");
                     if (code == 1058) return OperationResult.Fail("La protection du système est désactivée sur ce PC");
@@ -40,6 +53,60 @@ namespace RsolvePilotes.Services
             {
                 return OperationResult.Fail("Point de restauration impossible : " + ex.Message);
             }
+            finally
+            {
+                if (changed)
+                {
+                    try
+                    {
+                        using (var key = Registry.LocalMachine.OpenSubKey(RestoreKey, true))
+                        {
+                            if (previous is int v) key?.SetValue("SystemRestorePointCreationFrequency", v, RegistryValueKind.DWord);
+                            else key?.DeleteValue("SystemRestorePointCreationFrequency", false);
+                        }
+                    }
+                    catch { }
+                }
+            }
+        }
+
+        /// <summary>Active la protection du système (points de restauration) sur le disque de Windows.</summary>
+        public static OperationResult EnableSystemProtection()
+        {
+            try
+            {
+                var drive = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ?? "C:\\";
+                using (var mc = new ManagementClass(@"\\.\root\default", "SystemRestore", null))
+                {
+                    var code = Convert.ToUInt32(mc.InvokeMethod("Enable", new object[] { drive }));
+                    return code == 0
+                        ? OperationResult.Success("Protection du système activée sur " + drive)
+                        : OperationResult.Fail("Activation refusée par Windows (code " + code + ")");
+                }
+            }
+            catch (Exception ex)
+            {
+                return OperationResult.Fail("Activation impossible : " + ex.Message);
+            }
+        }
+
+        /// <summary>Date du dernier point de restauration, null s'il n'y en a aucun (ou si la lecture échoue).</summary>
+        public static DateTime? LastRestorePoint()
+        {
+            try
+            {
+                DateTime? last = null;
+                using (var s = new ManagementObjectSearcher(@"root\default", "SELECT CreationTime FROM SystemRestore"))
+                    foreach (var o in s.Get())
+                    {
+                        var t = o["CreationTime"] as string;
+                        if (string.IsNullOrEmpty(t)) continue;
+                        var d = ManagementDateTimeConverter.ToDateTime(t);
+                        if (last == null || d > last) last = d;
+                    }
+                return last;
+            }
+            catch { return null; }
         }
 
         static string NewFolder(string label)
@@ -81,8 +148,15 @@ namespace RsolvePilotes.Services
         {
             if (!OsInfo.IsWin81OrLater)
                 return OperationResult.Fail("Sauvegarde complète disponible à partir de Windows 8.1");
+            return ExportAllTo(NewFolder("complet"));
+        }
 
-            var dir = NewFolder("complet");
+        /// <summary>Sauvegarde de tous les pilotes tiers dans un dossier choisi (ex. sur le disque de sauvegarde du client).</summary>
+        public static OperationResult ExportAllTo(string dir)
+        {
+            if (!OsInfo.IsWin81OrLater)
+                return OperationResult.Fail("Sauvegarde complète disponible à partir de Windows 8.1");
+            Directory.CreateDirectory(dir);
             ProcessResult r = OsInfo.HasModernPnputil
                 ? Proc.Run(OsInfo.SystemTool("pnputil.exe"), "/export-driver * \"" + dir + "\"", 1800000)
                 : Proc.Run(OsInfo.SystemTool("dism.exe"), "/online /export-driver /destination:\"" + dir + "\"", 1800000);
