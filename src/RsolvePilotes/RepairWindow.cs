@@ -41,6 +41,7 @@ namespace RsolvePilotes
         public RepairWindow(DeviceKind kind = DeviceKind.Son)
         {
             _kind = kind;
+            DarkTitle.Apply(this);
             Title = "Un périphérique a disparu ?";
             Width = 760;
             Height = 720;
@@ -224,7 +225,7 @@ namespace RsolvePilotes
         async Task RollBackAsync(DeviceState d)
         {
             if (_busy) return;
-            if (MessageBox.Show(this, "Remettre sur « " + d.Name + " » le pilote " + d.Previous.Text + " (encore présent sur le PC) ?\n\nUn point de restauration est créé avant.",
+            if (DarkMessageBox.Show(this, "Remettre sur « " + d.Name + " » le pilote " + d.Previous.Text + " (encore présent sur le PC) ?\n\nUn point de restauration est créé avant.",
                     "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
             SetBusy(true);

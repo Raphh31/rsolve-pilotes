@@ -39,6 +39,22 @@ jobs:
           name: RsolvePilotes
           path: dist/
 
+      # « [captures] » dans le message du commit : image de chaque écran, écrite dans le journal (zip en Base64)
+      - name: Captures des écrans
+        if: ${{ github.ref != 'refs/heads/main' && contains(github.event.head_commit.message, '[captures]') }}
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'captures-1'
+          $p = Start-Process -FilePath (Resolve-Path dist/RsolvePilotes.exe) -ArgumentList '/captures', "`"$dir`"" -PassThru
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); Write-Host 'Captures : délai dépassé' }
+          $zip = Join-Path $env:RUNNER_TEMP 'captures.zip'
+          Compress-Archive -Path $dir -DestinationPath $zip -Force
+          Write-Host 'DEBUT-CAPTURES'
+          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($zip))
+          for ($i = 0; $i -lt $b.Length; $i += 8000) { Write-Host $b.Substring($i, [Math]::Min(8000, $b.Length - $i)) }
+          Write-Host 'FIN-CAPTURES'
+
       # Avec l'outil officiel de GitHub, sans module tiers : un module tiers compromis pourrait remplacer l'exe publié,
       # et l'appli se met à jour toute seule avec les droits administrateur
       - name: Publier la release

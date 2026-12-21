@@ -27,6 +27,9 @@ namespace RsolvePilotes
             var window = new RsolvePilotes.MainWindow();
             MainWindow = window;
             window.Show();
+
+            var shots = Array.FindIndex(e.Args, a => a.TrimStart('/', '-').Equals("captures", StringComparison.OrdinalIgnoreCase));
+            if (shots >= 0) _ = window.CaptureAsync(shots + 1 < e.Args.Length ? e.Args[shots + 1] : Path.Combine(AppPaths.DataDir("Config"), "captures"));
         }
 
         void OnUnhandled(object sender, DispatcherUnhandledExceptionEventArgs e)

@@ -36,6 +36,7 @@ namespace RsolvePilotes
         public MainWindow()
         {
             InitializeComponent();
+            DarkTitle.Apply(this);
             _settings = Settings.Load();
             _isAutoMode = _settings.TryGetValue("mode", out var mode) && mode == "auto";
             _hideInbox = !_settings.TryGetValue("masquer_windows", out var hide) || hide != "non";
@@ -277,7 +278,7 @@ namespace RsolvePilotes
                 if (sensitive.Count > 0)
                     msg += "\n\nÀ RISQUE :\n" + string.Join("\n", sensitive.Take(5).Select(u => "• " + u.DisplayName + " : " + u.Status))
                            + "\n\nSi le matériel marche moins bien après, le pilote d'avant est remis tout seul.";
-                if (MessageBox.Show(this, msg, "Rsolve Pilotes", MessageBoxButton.YesNo, sensitive.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Question,
+                if (DarkMessageBox.Show(this, msg, "Rsolve Pilotes", MessageBoxButton.YesNo, sensitive.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Question,
                         sensitive.Count > 0 ? MessageBoxResult.No : MessageBoxResult.Yes) != MessageBoxResult.Yes)
                     return;
             }
@@ -289,7 +290,7 @@ namespace RsolvePilotes
                 await Task.Run(() => _engine.PrepareSafety(selected, (t, d) => SetStatus(t, d), Log, out rp));
                 if (rp != null && !rp.Ok && !auto)
                 {
-                    var go = MessageBox.Show(this, rp.Message + "\n\nContinuer quand même ?", "Rsolve Pilotes",
+                    var go = DarkMessageBox.Show(this, rp.Message + "\n\nContinuer quand même ?", "Rsolve Pilotes",
                         MessageBoxButton.YesNo, MessageBoxImage.Warning);
                     if (go != MessageBoxResult.Yes) { SetStatus("Installation annulée", ""); return; }
                 }
@@ -358,7 +359,7 @@ namespace RsolvePilotes
 
         void ClearIgnored_Click(object sender, RoutedEventArgs e)
         {
-            if (MessageBox.Show(this, "Réafficher tous les pilotes ignorés ? Ils réapparaîtront à la prochaine analyse.", "Rsolve Pilotes",
+            if (DarkMessageBox.Show(this, "Réafficher tous les pilotes ignorés ? Ils réapparaîtront à la prochaine analyse.", "Rsolve Pilotes",
                     MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             IgnoreService.Clear();
             IgnoredCount = 0;
@@ -367,7 +368,7 @@ namespace RsolvePilotes
 
         void Reboot_Click(object sender, RoutedEventArgs e)
         {
-            if (MessageBox.Show(this, "Redémarrer le PC maintenant ? Enregistre ton travail ouvert avant.", "Rsolve Pilotes",
+            if (DarkMessageBox.Show(this, "Redémarrer le PC maintenant ? Enregistre ton travail ouvert avant.", "Rsolve Pilotes",
                     MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
                 Proc.Open(OsInfo.SystemTool("shutdown.exe"), "/r /t 5");
         }
@@ -442,7 +443,7 @@ namespace RsolvePilotes
                 var r = await Task.Run(() => ReportService.Export(_sys, _installedList, Updates.ToList(), Checks.ToList()));
                 Log(r.Message + (r.Ok ? " : " + r.Path : ""));
                 if (r.Ok) Proc.OpenAsUser(r.Path);
-                else MessageBox.Show(this, r.Message, "Rsolve Pilotes", MessageBoxButton.OK, MessageBoxImage.Warning);
+                else DarkMessageBox.Show(this, r.Message, "Rsolve Pilotes", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally { IsBusy = false; }
         }
@@ -452,7 +453,7 @@ namespace RsolvePilotes
         async void ApplyUpdate_Click(object sender, RoutedEventArgs e)
         {
             if (_update == null) return;
-            if (MessageBox.Show(this, "Installer la version " + _update.Version.ToString(3) + " ? L'appli va se fermer puis se relancer.",
+            if (DarkMessageBox.Show(this, "Installer la version " + _update.Version.ToString(3) + " ? L'appli va se fermer puis se relancer.",
                     "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             IsBusy = true;
             var info = _update;
@@ -462,7 +463,7 @@ namespace RsolvePilotes
             else
             {
                 IsBusy = false;
-                MessageBox.Show(this, r.Message, "Rsolve Pilotes", MessageBoxButton.OK, MessageBoxImage.Warning);
+                DarkMessageBox.Show(this, r.Message, "Rsolve Pilotes", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -481,7 +482,7 @@ namespace RsolvePilotes
             BackupStatus = "Création du point de restauration…";
             var r = await Task.Run(() => BackupService.CreateRestorePoint("Rsolve Pilotes - point manuel"));
             if (!r.Ok && r.Message.IndexOf("désactivée", StringComparison.OrdinalIgnoreCase) >= 0
-                && MessageBox.Show(this, "La protection du système (points de restauration) est désactivée sur ce PC.\n\nL'activer maintenant ? Windows réserve alors un peu de place sur le disque.",
+                && DarkMessageBox.Show(this, "La protection du système (points de restauration) est désactivée sur ce PC.\n\nL'activer maintenant ? Windows réserve alors un peu de place sur le disque.",
                     "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             {
                 var en = await Task.Run(() => BackupService.EnableSystemProtection());
@@ -495,7 +496,7 @@ namespace RsolvePilotes
 
         async void BackupAll_Click(object sender, RoutedEventArgs e)
         {
-            if (MessageBox.Show(this, "Sauvegarder tous les pilotes installés ?\n\nAvec les pilotes de carte graphique, ça peut prendre quelques minutes et peser plusieurs Go.",
+            if (DarkMessageBox.Show(this, "Sauvegarder tous les pilotes installés ?\n\nAvec les pilotes de carte graphique, ça peut prendre quelques minutes et peser plusieurs Go.",
                     "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             IsBusy = true;
             BackupStatus = "Sauvegarde de tous les pilotes en cours…";
@@ -509,7 +510,7 @@ namespace RsolvePilotes
         async void RestoreBackup_Click(object sender, RoutedEventArgs e)
         {
             if (!(sender is Button b) || !(b.Tag is string path)) return;
-            if (MessageBox.Show(this, "Réinstaller les pilotes de cette sauvegarde ?\n\n" + path, "Rsolve Pilotes",
+            if (DarkMessageBox.Show(this, "Réinstaller les pilotes de cette sauvegarde ?\n\n" + path, "Rsolve Pilotes",
                     MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             IsBusy = true;
             BackupStatus = "Restauration en cours…";
@@ -522,7 +523,7 @@ namespace RsolvePilotes
         void DeleteBackup_Click(object sender, RoutedEventArgs e)
         {
             if (!(sender is Button b) || !(b.Tag is string path)) return;
-            if (MessageBox.Show(this, "Supprimer définitivement cette sauvegarde ?\n\n" + path, "Rsolve Pilotes",
+            if (DarkMessageBox.Show(this, "Supprimer définitivement cette sauvegarde ?\n\n" + path, "Rsolve Pilotes",
                     MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
             var r = BackupService.Delete(path);
             BackupStatus = r.Message;
@@ -551,7 +552,7 @@ namespace RsolvePilotes
         {
             base.OnClosing(e);
             if (!IsBusy || Application.Current.MainWindow != this) return;
-            if (MessageBox.Show(this, "Une opération est en cours (analyse, installation ou sauvegarde).\n\nFermer pendant l'installation d'un pilote peut laisser un matériel sans pilote. Fermer quand même ?",
+            if (DarkMessageBox.Show(this, "Une opération est en cours (analyse, installation ou sauvegarde).\n\nFermer pendant l'installation d'un pilote peut laisser un matériel sans pilote. Fermer quand même ?",
                     "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) e.Cancel = true;
         }
 
