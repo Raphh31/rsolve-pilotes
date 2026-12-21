@@ -88,9 +88,23 @@ namespace RsolvePilotes.Services
                 foreach (var dev in missing)
                 {
                     var keys = dev.HardwareIds.Select(Hw.Key).Where(k => k != null).Distinct().ToList();
-                    // Déjà proposé par Windows Update ?
-                    if (updates.Any(u => keys.Contains(Hw.Key(u.HardwareId) ?? "")))
+                    // Déjà proposé par Windows Update ? Le matériel n'a pas de pilote : il lui en faut un
+                    var offered = updates.Where(u => keys.Contains(Hw.Key(u.HardwareId) ?? "")).ToList();
+                    if (offered.Count > 0)
+                    {
+                        foreach (var u in offered.Where(u => !u.IsCatalog))
+                        {
+                            u.IsMissingDriver = true;
+                            u.DeviceId = dev.DeviceId;
+                            if (u.IsSensitive && DeviceRules.UpdateCaution(u.DriverClass, new[] { u.HardwareId }, u.Model + " " + u.Title, false, u.IsOptional) == null)
+                            {
+                                u.IsSensitive = false;
+                                u.IsSelected = !u.IsOlderThanInstalled;
+                                u.Status = dev.ErrorText;
+                            }
+                        }
                         continue;
+                    }
 
                     DriverUpdateItem item = null;
                     try { item = CatalogService.FindForMissing(dev); }
@@ -145,7 +159,20 @@ namespace RsolvePilotes.Services
 
         public InstallOutcome Install(DriverUpdateItem item, Action<string> onStatus)
         {
+            // État du périphérique avant : s'il marche moins bien après, le pilote d'avant est remis tout de suite
+            var before = DriverGuard.Take(item.DeviceId);
             var outcome = item.IsCatalog ? CatalogService.Install(item, onStatus) : _wu.Install(item, onStatus);
+            if (outcome.Success)
+            {
+                var problem = DriverGuard.Verify(before, outcome.RebootRequired, onStatus);
+                if (problem != null)
+                {
+                    outcome.Success = false;
+                    outcome.Message = problem;
+                    // Windows Update ne doit pas le réinstaller dans le dos du client
+                    if (!item.IsCatalog && _wu.Hide(item)) outcome.Message += " · masqué dans Windows Update";
+                }
+            }
             HistoryService.Append(new HistoryEntry
             {
                 Date = DateTime.Now,

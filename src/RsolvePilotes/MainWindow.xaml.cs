@@ -222,8 +222,12 @@ namespace RsolvePilotes
                 var todo = Updates.Count(u => u.IsSafeForAuto && u.IsSelected);
                 var gpuUpdates = Checks.Count(c => c.Status == CheckStatus.Update);
                 var missing = Updates.Count(u => u.IsMissingDriver);
+                // Son, disque, carte graphique, BIOS, facultatifs : proposés mais jamais cochés d'office (la raison est écrite dessous)
+                var careful = Updates.Count(u => !u.IsSafeForAuto);
                 if (todo == 0 && gpuUpdates == 0)
-                    SetStatus("Tout est à jour", r.WuError ?? "Aucun pilote à mettre à jour sur ce PC.");
+                    SetStatus("Tout est à jour", r.WuError ?? (careful > 0
+                        ? careful + " pilote(s) plus bas, laissé(s) décoché(s) : le matériel marche, n'y touche que s'il pose problème."
+                        : "Aucun pilote à mettre à jour sur ce PC."));
                 else
                     SetStatus(todo + gpuUpdates + " mise(s) à jour trouvée(s)",
                         string.Join(" · ", new[]
@@ -231,6 +235,7 @@ namespace RsolvePilotes
                             todo > 0 ? todo + " installable(s) depuis l'appli" : null,
                             missing > 0 ? missing + " pilote(s) manquant(s)" : null,
                             gpuUpdates > 0 ? gpuUpdates + " sur le site du fabricant" : null,
+                            careful > 0 ? careful + " à installer seulement si besoin" : null,
                         }.Where(x => x != null)));
             }
             catch (Exception ex)
@@ -265,10 +270,15 @@ namespace RsolvePilotes
 
             if (!auto)
             {
-                var risky = selected.Count(u => !u.IsSafeForAuto);
+                var sensitive = selected.Where(u => u.IsSensitive).ToList();
+                var risky = selected.Count(u => !u.IsSafeForAuto && !u.IsSensitive);
                 var msg = "Installer " + selected.Count + " pilote(s) ?\n\nUn point de restauration et une sauvegarde des pilotes actuels seront faits avant.";
                 if (risky > 0) msg += "\n\nAttention : " + risky + " pilote(s) coché(s) ne sont pas clairement plus récents que ceux installés.";
-                if (MessageBox.Show(this, msg, "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                if (sensitive.Count > 0)
+                    msg += "\n\nÀ RISQUE :\n" + string.Join("\n", sensitive.Take(5).Select(u => "• " + u.DisplayName + " : " + u.Status))
+                           + "\n\nSi le matériel marche moins bien après, le pilote d'avant est remis tout seul.";
+                if (MessageBox.Show(this, msg, "Rsolve Pilotes", MessageBoxButton.YesNo, sensitive.Count > 0 ? MessageBoxImage.Warning : MessageBoxImage.Question,
+                        sensitive.Count > 0 ? MessageBoxResult.No : MessageBoxResult.Yes) != MessageBoxResult.Yes)
                     return;
             }
 
@@ -391,7 +401,7 @@ namespace RsolvePilotes
         void OpenUrl_Click(object sender, RoutedEventArgs e)
         {
             if (sender is Button b && b.Tag is string url && url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-                Proc.Open(url);
+                Proc.OpenAsUser(url);   // jamais un navigateur avec les droits administrateur
         }
 
         async void Repair_Click(object sender, RoutedEventArgs e)
@@ -431,7 +441,7 @@ namespace RsolvePilotes
                 if (_installedList.Count == 0) _installedList = await Task.Run(() => InstalledDriverService.GetAll());
                 var r = await Task.Run(() => ReportService.Export(_sys, _installedList, Updates.ToList(), Checks.ToList()));
                 Log(r.Message + (r.Ok ? " : " + r.Path : ""));
-                if (r.Ok) Proc.Open(r.Path);
+                if (r.Ok) Proc.OpenAsUser(r.Path);
                 else MessageBox.Show(this, r.Message, "Rsolve Pilotes", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally { IsBusy = false; }
@@ -448,7 +458,7 @@ namespace RsolvePilotes
             var info = _update;
             var r = await Task.Run(() => UpdateService.Apply(info));
             Log(r.Message);
-            if (r.Ok) Application.Current.Shutdown();
+            if (r.Ok) { IsBusy = false; Application.Current.Shutdown(); }
             else
             {
                 IsBusy = false;
@@ -470,6 +480,14 @@ namespace RsolvePilotes
             IsBusy = true;
             BackupStatus = "Création du point de restauration…";
             var r = await Task.Run(() => BackupService.CreateRestorePoint("Rsolve Pilotes - point manuel"));
+            if (!r.Ok && r.Message.IndexOf("désactivée", StringComparison.OrdinalIgnoreCase) >= 0
+                && MessageBox.Show(this, "La protection du système (points de restauration) est désactivée sur ce PC.\n\nL'activer maintenant ? Windows réserve alors un peu de place sur le disque.",
+                    "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            {
+                var en = await Task.Run(() => BackupService.EnableSystemProtection());
+                Log(en.Message);
+                r = en.Ok ? await Task.Run(() => BackupService.CreateRestorePoint("Rsolve Pilotes - point manuel")) : en;
+            }
             BackupStatus = r.Message;
             Log(r.Message);
             IsBusy = false;
@@ -511,7 +529,7 @@ namespace RsolvePilotes
             RefreshBackups();
         }
 
-        void OpenBackupFolder_Click(object sender, RoutedEventArgs e) => Proc.Open(BackupService.Root);
+        void OpenBackupFolder_Click(object sender, RoutedEventArgs e) => Proc.OpenAsUser(BackupService.Root);
 
         void OpenRstrui_Click(object sender, RoutedEventArgs e) => Proc.Open(OsInfo.SystemTool("rstrui.exe"));
 
@@ -524,7 +542,18 @@ namespace RsolvePilotes
             Notify(nameof(HistoryEmpty));
         }
 
-        void OpenHistoryFile_Click(object sender, RoutedEventArgs e) => Proc.Open(HistoryService.FilePath);
+        void OpenHistoryFile_Click(object sender, RoutedEventArgs e) => Proc.OpenAsUser(HistoryService.FilePath);
+
+        // ================= Fermeture =================
+
+        /// <summary>Quitter au milieu d'une installation de pilote peut laisser le matériel sans pilote : on prévient.</summary>
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            if (!IsBusy || Application.Current.MainWindow != this) return;
+            if (MessageBox.Show(this, "Une opération est en cours (analyse, installation ou sauvegarde).\n\nFermer pendant l'installation d'un pilote peut laisser un matériel sans pilote. Fermer quand même ?",
+                    "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) e.Cancel = true;
+        }
 
         // ================= Navigation =================
 

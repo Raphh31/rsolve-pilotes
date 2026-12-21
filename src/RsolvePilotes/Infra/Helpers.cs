@@ -232,6 +232,13 @@ namespace RsolvePilotes.Infra
             }
         }
 
+        /// <summary>Page web, fichier ou dossier : ouvert sans les droits administrateur de l'appli.</summary>
+        public static void OpenAsUser(string target)
+        {
+            if (!DesktopShell.Open(target, null)) Open(target);
+        }
+
+        /// <summary>Outil Windows lancé avec les droits de l'appli (administrateur).</summary>
         public static void Open(string target, string args = null)
         {
             try
@@ -249,8 +256,12 @@ namespace RsolvePilotes.Infra
     {
         public static string AppDir => AppDomain.CurrentDomain.BaseDirectory;
 
+        /// <summary>Emplacement choisi par l'appli qui utilise ce moteur (la Boîte à outils range tout sur la clé dans WinPE).</summary>
+        public static Func<string, string> DataDirOverride;
+
         public static string DataDir(string name)
         {
+            if (DataDirOverride != null) return DataDirOverride(name);
             var local = Path.Combine(AppDir, name);
             if (TryEnsureWritable(local)) return local;
             var fallback = Path.Combine(

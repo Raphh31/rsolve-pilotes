@@ -114,16 +114,19 @@ namespace RsolvePilotes.Models
 
         public string BadgeLabel => IsCatalog ? "Signé Microsoft" : "WHQL";
 
-        /// <summary>Peut être installé sans confirmation en mode Auto.</summary>
         /// <summary>
-        /// Pilote du son (puce, contrôleur, Intel Smart Sound…) trouvé dans le Catalogue : ces pilotes sont souvent
-        /// propres au fabricant du PC, un autre peut couper le son. Jamais coché ni installé d'office.
+        /// Pilote à risque (son, contrôleur de disque, BIOS, carte graphique, pilote facultatif d'un matériel qui
+        /// marche) : voir DeviceRules.UpdateCaution. Jamais coché ni installé d'office ; la raison est dans Status.
         /// </summary>
         public bool IsSensitive { get; set; }
+
+        /// <summary>Rangé par Windows Update dans « Mises à jour facultatives ».</summary>
+        public bool IsOptional { get; set; }
 
         /// <summary>Instance du périphérique visé (pour relire tous ses identifiants avant d'installer).</summary>
         public string DeviceId { get; set; } = "";
 
+        /// <summary>Peut être installé sans confirmation (scénario « PC neuf »).</summary>
         public bool IsSafeForAuto => !IsOlderThanInstalled && !IsSchemeMismatch && !IsSensitive;
 
         public string DisplayName => string.IsNullOrEmpty(Model) ? Title : Model;

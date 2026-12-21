@@ -135,9 +135,16 @@ namespace RsolvePilotes.Infra
             }
         }
 
-        /// <summary>Signature valide ET éditeur attendu (ex. « Microsoft », « Intel »).</summary>
-        public static bool IsSignedBy(string path, string publisherPart)
-            => IsValid(path) && Signer(path).IndexOf(publisherPart, StringComparison.OrdinalIgnoreCase) >= 0;
+        /// <summary>
+        /// Signature valide ET éditeur attendu (ex. « Microsoft », « Intel ») : le nom du certificat ou son
+        /// organisation doit commencer par ce nom (« NotMicrosoft Ltd » est refusé).
+        /// </summary>
+        public static bool IsSignedBy(string path, string publisher)
+        {
+            if (!IsValid(path)) return false;
+            try { return SignatureRules.SignerMatches(X509Certificate.CreateFromSignedFile(path).Subject, publisher); }
+            catch { return false; }
+        }
 
         public static string Sha256(string path)
         {
