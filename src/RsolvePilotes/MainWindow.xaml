@@ -175,8 +175,13 @@
                                          Foreground="{StaticResource AccentBrush}" Background="{StaticResource Surface2Brush}" BorderThickness="0"
                                          Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}"/>
                         </StackPanel>
-                        <Button Grid.Column="1" Content="Analyser le PC" Style="{StaticResource PrimaryButton}" Padding="24,11"
-                                Click="Analyse_Click" IsEnabled="{Binding IsNotBusy}" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="Un périphérique a disparu ?" Style="{StaticResource SecondaryButton}" Margin="0,0,10,0"
+                                    Click="Repair_Click" IsEnabled="{Binding IsNotBusy}" VerticalAlignment="Center"
+                                    ToolTip="Plus de son, plus de Wi-Fi, Bluetooth absent : diagnostic et réparation en un clic"/>
+                            <Button Content="Analyser le PC" Style="{StaticResource PrimaryButton}" Padding="24,11"
+                                    Click="Analyse_Click" IsEnabled="{Binding IsNotBusy}" VerticalAlignment="Center"/>
+                        </StackPanel>
                     </Grid>
                 </Border>
 

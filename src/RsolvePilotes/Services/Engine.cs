@@ -59,6 +59,8 @@ namespace RsolvePilotes.Services
                 {
                     var key = Hw.Key(c.HardwareId);
                     var dup = updates.FirstOrDefault(u => !u.IsCatalog && key != null && key == Hw.Key(u.HardwareId));
+                    // Pilote son : on garde celui que Windows Update propose pour ce PC précis
+                    if (dup != null && c.IsSensitive) continue;
                     if (dup != null)
                     {
                         var vDup = Versions.Parse(dup.NewVersion);

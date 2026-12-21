@@ -394,6 +394,18 @@ namespace RsolvePilotes
                 Proc.Open(url);
         }
 
+        async void Repair_Click(object sender, RoutedEventArgs e)
+        {
+            var win = new RepairWindow() { Owner = this };
+            win.ShowDialog();
+            if (win.Changed)
+            {
+                SetInstalled(await Task.Run(() => InstalledDriverService.GetAll()));
+                RefreshBackups();
+                RefreshHistory();
+            }
+        }
+
         async void Versions_Click(object sender, RoutedEventArgs e)
         {
             if (!(sender is FrameworkElement fe) || !(fe.DataContext is InstalledDriver driver)) return;

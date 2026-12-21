@@ -115,7 +115,16 @@ namespace RsolvePilotes.Models
         public string BadgeLabel => IsCatalog ? "Signé Microsoft" : "WHQL";
 
         /// <summary>Peut être installé sans confirmation en mode Auto.</summary>
-        public bool IsSafeForAuto => !IsOlderThanInstalled && !IsSchemeMismatch;
+        /// <summary>
+        /// Pilote du son (puce, contrôleur, Intel Smart Sound…) trouvé dans le Catalogue : ces pilotes sont souvent
+        /// propres au fabricant du PC, un autre peut couper le son. Jamais coché ni installé d'office.
+        /// </summary>
+        public bool IsSensitive { get; set; }
+
+        /// <summary>Instance du périphérique visé (pour relire tous ses identifiants avant d'installer).</summary>
+        public string DeviceId { get; set; } = "";
+
+        public bool IsSafeForAuto => !IsOlderThanInstalled && !IsSchemeMismatch && !IsSensitive;
 
         public string DisplayName => string.IsNullOrEmpty(Model) ? Title : Model;
 
