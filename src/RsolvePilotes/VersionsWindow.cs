@@ -159,10 +159,21 @@ namespace RsolvePilotes
                     MessageBox.Show(this, outcome.Message + "\n\nTu peux remettre l'ancien pilote depuis l'onglet Sauvegardes.", "Rsolve Pilotes",
                         MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+            catch (Exception ex)
+            {
+                _status.Text = "Installation interrompue : " + ex.Message;
+            }
             finally
             {
                 IsEnabled = true;
             }
+        }
+
+        /// <summary>Pas de fermeture au milieu d'un changement de pilote : le matériel resterait sans pilote.</summary>
+        protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            if (!IsEnabled) e.Cancel = true;
         }
     }
 }

@@ -34,7 +34,7 @@ namespace RsolvePilotes
         };
         readonly TextBlock _more = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
         DeviceKind _kind;
-        bool _busy;
+        bool _busy, _repairing;
 
         public bool Changed { get; private set; }
 
@@ -200,6 +200,7 @@ namespace RsolvePilotes
         {
             if (_busy) return;
             SetBusy(true);
+            _repairing = true;
             _log.Clear();
             var kind = _kind;
             var opt = new RepairOptions
@@ -211,7 +212,7 @@ namespace RsolvePilotes
             DeviceDiagnosis after = null;
             try { after = await Task.Run(() => DeviceRepairService.Repair(kind, opt, Log)); }
             catch (Exception ex) { Log("Erreur : " + ex.Message); }
-            finally { SetBusy(false); }
+            finally { _repairing = false; SetBusy(false); }
             Changed = true;
             if (after != null)
             {
@@ -227,6 +228,7 @@ namespace RsolvePilotes
                     "Rsolve Pilotes", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                 return;
             SetBusy(true);
+            _repairing = true;
             _log.Clear();
             try
             {
@@ -240,8 +242,18 @@ namespace RsolvePilotes
                 Log(err == null ? "Fait." : "Pas fait : " + err);
                 Changed = true;
             }
-            finally { SetBusy(false); }
+            catch (Exception ex) { Log("Erreur : " + ex.Message); }
+            finally { _repairing = false; SetBusy(false); }
             await DiagnoseAsync();
+        }
+
+        /// <summary>Pas de fermeture au milieu d'une réparation : le matériel resterait sans pilote.</summary>
+        protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+        {
+            base.OnClosing(e);
+            if (!_repairing) return;
+            e.Cancel = true;
+            Log("Réparation en cours : la fenêtre pourra être fermée à la fin.");
         }
     }
 }
