@@ -94,6 +94,7 @@ namespace RsolvePilotes
             actPanel.Children.Add(buttons);
             _log.Background = Brush("Surface2Brush");
             _log.Foreground = Brush("TextBrush");
+            _log.Visibility = Visibility.Collapsed;   // apparaît à la première ligne
             actPanel.Children.Add(_log);
             _more.Text = "Si ça ne suffit pas : 1. Redémarre le PC. 2. Windows Update > Options avancées > Mises à jour facultatives > Mises à jour de pilotes. "
                          + "3. Site d'assistance du fabricant du PC avec le modèle exact (pack audio, Intel Smart Sound, Wi-Fi). "
@@ -115,7 +116,7 @@ namespace RsolvePilotes
 
         static Border Card() => new Border { Style = St("Card"), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 10) };
 
-        void Log(string s) => Dispatcher.BeginInvoke(new Action(() => { _log.AppendText(s + Environment.NewLine); _log.ScrollToEnd(); }));
+        void Log(string s) => Dispatcher.BeginInvoke(new Action(() => { _log.Visibility = Visibility.Visible; _log.AppendText(s + Environment.NewLine); _log.ScrollToEnd(); }));
 
         void SetBusy(bool busy)
         {
@@ -130,6 +131,7 @@ namespace RsolvePilotes
             _kind = kind;
             foreach (var kv in _choices) kv.Value.Style = St(kv.Key == kind ? "PrimaryButton" : "SecondaryButton");
             _log.Clear();
+            _log.Visibility = Visibility.Collapsed;
             _more.Visibility = Visibility.Collapsed;
             await DiagnoseAsync();
         }

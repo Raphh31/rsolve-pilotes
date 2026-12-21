@@ -179,6 +179,13 @@ namespace RsolvePilotes
             RefreshBackups();
             RefreshHistory();
             IgnoredCount = IgnoreService.Count;
+            // Pilotes installés visibles tout de suite, sans attendre une analyse
+            try
+            {
+                var installed = await Task.Run(() => InstalledDriverService.GetAll());
+                if (_installedList.Count == 0) SetInstalled(installed);
+            }
+            catch (Exception ex) { Log("Lecture des pilotes installés impossible : " + ex.Message); }
 
             _update = await Task.Run(() => UpdateService.Check());
             Notify(nameof(UpdateAvailable)); Notify(nameof(UpdateLabel));
